@@ -28,7 +28,7 @@ from .use_cases.events import EventsUseCases
 from .use_cases.economy import EconomyUseCases
 from .use_cases.slots import SlotsUseCases
 from .use_cases.seasons import SeasonUseCases
-from . import season_observation, seasons
+from . import auto_transition, season_observation, seasons
 from .use_cases.achievements import AchievementsUseCases
 from .persistence.achievements import AchievementsRepository
 from .persistence import delivery
@@ -231,6 +231,14 @@ class SpyGameService(UseCases):
         )
         if not self.settings.enabled:
             return TickResult()
+        # A separate transaction keeps the backup identical to the last
+        # committed S1 state. Queue all other game writes behind the handover.
+        transition = await self.database.transaction(
+            lambda c: auto_transition.advance(c, self.database.path, now),
+            immediate=True,
+        )
+        if transition:
+            logger.info("spy_game: S1 to S2 transition stage=%s", transition)
         counts = await self.activity.drain(now=current)
         touches = await self.activity.drain_touches()
 

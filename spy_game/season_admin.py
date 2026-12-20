@@ -1,17 +1,16 @@
 """Local operator commands for S1 → S2. Never creates or migrates the game DB."""
 
 import argparse
-import os
 import sqlite3
 import sys
 from contextlib import closing
 from datetime import date, datetime, time
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from time_utils import MOSCOW, moscow_iso, moscow_now
 
-from . import season_observation, seasons
+from . import auto_transition, season_observation, seasons
+from .auto_transition import backup as _backup, open_db as _open
 
 
 def _start(value):
@@ -30,6 +29,11 @@ def _arguments(argv):
     commands.add_parser("status", help="Проверить даты, число профилей и открытые обязательства")
     commands.add_parser("podium", help="Показать публичные итоги S1")
     commands.add_parser("announcement", help="Вывести патчноут с именами призёров из архива S1")
+    schedule = commands.add_parser("schedule", help="Назначить автоматическую смену сезона")
+    schedule.add_argument("--start", type=_start, required=True, metavar="YYYY-MM-DD")
+    schedule.add_argument(
+        "--backup-dir", type=Path, required=True, help="Существующий каталог резервных копий"
+    )
     post = commands.add_parser(
         "recover-post", help="Сверить неподтверждённую отправку с историей чата"
     )
@@ -38,7 +42,7 @@ def _arguments(argv):
     recovery = post.add_mutually_exclusive_group(required=True)
     recovery.add_argument("--message-id", type=int)
     recovery.add_argument("--absent", action="store_true")
-    commands.add_parser("cancel", help="Отменить паузу до фиксации итогов")
+    commands.add_parser("cancel", help="Отменить план или паузу до фиксации итогов")
     drain = commands.add_parser("drain", help="Остановить новые события и дуэли")
     warning = "Перед фиксацией остановите бота и другие процессы записи в игровую БД."
     freeze = commands.add_parser("freeze", help=warning, description=warning)
@@ -48,37 +52,6 @@ def _arguments(argv):
         "--backup", required=True, type=Path, help="Новый файл для проверенной резервной копии"
     )
     return parser.parse_args(argv)
-
-
-def _open(path, mode="ro"):
-    uri = path.resolve(strict=True).as_uri()
-    conn = sqlite3.connect(f"{uri}?mode={mode}", uri=True, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    return conn
-
-
-def _backup(source, target):
-    """A second connection sees all commits before the writer acquired BEGIN IMMEDIATE."""
-    for suffix in ("", "-wal", "-shm", "-journal"):
-        if os.path.lexists(str(target) + suffix):
-            raise ValueError(
-                "Файл копии или его служебные файлы уже существуют. Укажите новый путь"
-            )
-    with TemporaryDirectory(prefix=".season-", dir=target.parent) as temp:
-        staged = Path(temp) / "backup.sqlite3"
-        with closing(_open(source)) as reader, closing(sqlite3.connect(staged)) as copy:
-            reader.backup(copy)
-            # Produce a standalone database even when the game is in WAL mode.
-            copy.execute("PRAGMA journal_mode=DELETE")
-        with closing(_open(staged)) as check:
-            if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise ValueError("Нарушена целостность резервной копии")
-            if check.execute("PRAGMA foreign_key_check").fetchone() is not None:
-                raise ValueError("Нарушены внешние ключи резервной копии")
-        staged.chmod(0o600)
-        # Publish only a complete copy. link() refuses an existing destination
-        # even if it appeared during backup or verification.
-        os.link(staged, target)
 
 
 def _podium(conn, season, *, announcement=False):
@@ -120,6 +93,19 @@ def _status(conn, season):
         phase += (
             f"\nСтарт S2 {season['start_at']}\nФиксация S1 {season['frozen_at'] or 'ожидается'}"
         )
+    scheduled = auto_transition.plan(conn)
+    if scheduled:
+        if scheduled["backup_path"]:
+            phase += f"\nКопия перед фиксацией {scheduled['backup_path']}"
+        else:
+            phase += (
+                f"\nАвтоматический переход · пауза {scheduled['drain_at']}"
+                f"\nФиксация с {scheduled['freeze_at']} · старт {scheduled['start_at']}"
+                f"\nКаталог копий {scheduled['backup_dir']}"
+            )
+            phase += f"\nПланировщик прочитал план · {scheduled['first_seen_at'] or 'ожидается'}"
+            if moscow_iso(moscow_now()) >= scheduled["start_at"]:
+                phase += "\nСрок пропущен. Проверьте обязательства и перенесите переход."
     players = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     archived = conn.execute("SELECT COUNT(*) FROM season_standings WHERE season_id=1").fetchone()[0]
     pending = ", ".join(f"{key}={value}" for key, value in seasons.blockers(conn).items())
@@ -128,6 +114,9 @@ def _status(conn, season):
 
 def _run(conn, args):
     season = seasons.schedule(conn)
+    if args.command == "schedule":
+        auto_transition.schedule(conn, args.db, args.start, args.backup_dir, moscow_now())
+        return _status(conn, season)
     if args.command == "status":
         pending = "".join(
             f"\nПроверьте отправку · чат {chat} · неделя {week}"
@@ -151,10 +140,15 @@ def _run(conn, args):
     if args.command in ("podium", "announcement"):
         return _podium(conn, season, announcement=args.command == "announcement")
     if args.command == "cancel":
-        if not season or season["frozen_at"]:
-            raise ValueError("Отменить можно только начатую паузу до фиксации S1")
+        if (season and season["frozen_at"]) or (not season and not auto_transition.plan(conn)):
+            raise ValueError("Отменить можно только план или паузу до фиксации S1")
+        conn.execute("DELETE FROM spy_season_transition WHERE id=2")
         conn.execute("DELETE FROM spy_seasons WHERE id=2 AND frozen_at IS NULL")
-        return "Пауза отменена. Сезон 1 продолжается."
+        return "Переход отменён. Сезон 1 продолжается."
+    if auto_transition.plan(conn) and not (season and season["frozen_at"]):
+        raise ValueError(
+            "Назначен автоматический переход. Для ручного режима сначала отмените план."
+        )
     if args.command == "drain":
         if season and season["frozen_at"]:
             raise ValueError("Итоги S1 уже зафиксированы")
