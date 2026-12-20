@@ -4,7 +4,6 @@ import hashlib
 import json
 import asyncio
 from dataclasses import replace
-from datetime import timedelta
 
 import pytest
 import pytest_asyncio

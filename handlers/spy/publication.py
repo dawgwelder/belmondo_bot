@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import BadRequest, Forbidden, RetryAfter
 from telegram.ext import ContextTypes
 from config import logger
 from spy_game.models import RecruitmentProgress, SpawnEvent
@@ -13,7 +15,7 @@ from spy_game.settings import (
     DEFAULT_MOLE_CASES,
     DEFAULT_NPC_RECIPES,
 )
-from .context import _narrator
+from .context import _event_lock, _narrator
 from .event_views import (
     _claim_keyboard,
     _event_keyboard,
@@ -21,7 +23,58 @@ from .event_views import (
     _recruitment_message_text,
     build_event_blocks,
 )
-from .transport import _send_rich
+from .transport import _remove_event_keyboard, _send_rich
+
+
+def retry_delay(error: Exception) -> timedelta:
+    if isinstance(error, RetryAfter):
+        delay = error.retry_after
+        return delay if isinstance(delay, timedelta) else timedelta(seconds=delay)
+    return timedelta(seconds=30)
+
+
+async def publish_and_attach(
+    context, service: SpyGameService, event: SpawnEvent
+) -> bool:
+    if not await service.claim_event_delivery(event.event_id, "publish"):
+        return False
+    try:
+        message_id = await asyncio.wait_for(
+            publish_spy_event(context, event), timeout=40
+        )
+    except Exception as error:
+        logger.warning(
+            "spy_game: publication failed event_id=%s error=%s",
+            event.event_id,
+            type(error).__name__,
+        )
+        if isinstance(error, (BadRequest, Forbidden)):
+            await service.cancel_publication(event.event_id)
+        else:
+            await service.defer_event_delivery(
+                event.event_id, "publish", retry_delay(error)
+            )
+        return False
+
+    try:
+        attached = await service.attach_message(event.event_id, message_id)
+    except Exception:
+        await _remove_event_keyboard(context, event.chat_id, message_id)
+        raise
+    if not attached:
+        await _remove_event_keyboard(context, event.chat_id, message_id)
+        logger.warning(
+            "spy_game: publication no longer current event_id=%s", event.event_id
+        )
+        return False
+    logger.info(
+        "spy_event_created event_id=%s chat_id=%s event_type=%s expires_at=%s",
+        event.event_id,
+        event.chat_id,
+        event.event_type,
+        event.expires_at.isoformat(),
+    )
+    return True
 
 
 async def _edit_recruitment_progress(
@@ -30,9 +83,7 @@ async def _edit_recruitment_progress(
     service: SpyGameService,
     event_id: str,
 ) -> None:
-    locks = context.bot_data.setdefault("spy_recruitment_edit_locks", {})
-    lock = locks.setdefault(event_id, asyncio.Lock())
-    async with lock:
+    async with _event_lock(context, event_id):
         progress = await service.get_recruitment_progress(event_id)
         if progress is None:
             return

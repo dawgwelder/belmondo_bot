@@ -1,16 +1,8 @@
-import sys
-from pathlib import Path
+from contextlib import aclosing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-sys.modules.setdefault(
-    "config",
-    SimpleNamespace(client=Mock(), logger=Mock(), TELEGRAM_MAX_MESSAGE_LENGTH=4096),
-)
 
 from games.llm import extract_json, request_json, untrusted_json_block
 
@@ -39,11 +31,11 @@ async def test_request_json_retries_once_on_invalid_payload():
 
         async def stream():
             chunk = SimpleNamespace(
-                choices=[SimpleNamespace(delta=SimpleNamespace(content=content))]
+                choices=[SimpleNamespace(finish_reason="stop", delta=SimpleNamespace(content=content))]
             )
             yield chunk
 
-        return stream()
+        return aclosing(stream())
 
     def validator(payload):
         winner_id = payload.get("winner_id")
@@ -53,20 +45,9 @@ async def test_request_json_retries_once_on_invalid_payload():
         return None
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(
-            "games.llm.client.chat.completions.create",
-            AsyncMock(side_effect=fake_create),
-        )
-        mp.setattr("games.llm.parse_stream", AsyncMock(side_effect=lambda stream: stream))
-        # parse_stream expects async iteration; simplify by patching request path
-        async def patched_parse_stream(stream):
-            chunks = []
-            async for item in stream:
-                chunks.append(item.choices[0].delta.content)
-            return "".join(chunks)
-
-        mp.setattr("games.llm.parse_stream", patched_parse_stream)
-
+        client = Mock()
+        client.chat.completions.create = AsyncMock(side_effect=fake_create)
+        mp.setattr("games.llm.get_client", lambda: client)
         result = await request_json(
             "prompt",
             validator,
@@ -82,25 +63,15 @@ async def test_request_json_returns_none_after_two_failures():
     async def fake_create(**kwargs):
         async def stream():
             yield SimpleNamespace(
-                choices=[SimpleNamespace(delta=SimpleNamespace(content='{"bad": true}'))]
+                choices=[SimpleNamespace(finish_reason="stop", delta=SimpleNamespace(content='{"bad": true}'))]
             )
 
-        return stream()
+        return aclosing(stream())
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(
-            "games.llm.client.chat.completions.create",
-            AsyncMock(side_effect=fake_create),
-        )
-
-        async def patched_parse_stream(stream):
-            chunks = []
-            async for item in stream:
-                chunks.append(item.choices[0].delta.content)
-            return "".join(chunks)
-
-        mp.setattr("games.llm.parse_stream", patched_parse_stream)
-
+        client = Mock()
+        client.chat.completions.create = AsyncMock(side_effect=fake_create)
+        mp.setattr("games.llm.get_client", lambda: client)
         result = await request_json(
             "prompt",
             lambda payload: None,

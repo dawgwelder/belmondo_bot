@@ -38,11 +38,13 @@ class EquipmentStatus(str, Enum):
     NO_FREE_SLOT = "no_free_slot"
     INVALID_SLOT = "invalid_slot"
     NOT_EQUIPPED = "not_equipped"
+    STALE = "stale"
     DISABLED = "disabled"
 
 
 class DeathOperationStatus(str, Enum):
     CONFIRMATION_REQUIRED = "confirmation_required"
+    STALE_CONFIRMATION = "stale_confirmation"
     WON = "won"
     LOST = "lost"
     INSUFFICIENT_AGENTS = "insufficient_agents"
@@ -335,6 +337,7 @@ class DirectorState:
 class PreparedTick:
     due: tuple[DirectorState, ...] = ()
     expired: tuple[ExpiredEvent, ...] = ()
+    pending: tuple[SpawnEvent, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -372,6 +375,9 @@ class DeathOperationResult:
     rewards: tuple[Reward, ...] = ()
     winner_user_id: int | None = None
     confirmation_expires_at: datetime | None = None
+    confirmation_token: str | None = None
+    event_message_id: int | None = None
+    replayed: bool = False
 
 
 @dataclass(frozen=True)
@@ -397,6 +403,7 @@ class InterceptGameRun:
     success_score: int = 0
     score: int | None = None
     reward: DropReward | None = None
+    newly_won: bool = False
 
 
 @dataclass(frozen=True)
@@ -419,6 +426,7 @@ class DeadDropGameRun:
     attempts: tuple[DeadDropGuess, ...] = ()
     expires_at: datetime | None = None
     reward: DropReward | None = None
+    newly_won: bool = False
 
 
 @dataclass(frozen=True)
@@ -618,6 +626,18 @@ class ChatStatus:
     story_arc: str | None = None
     story_stage: int = 0
     story_summary: str | None = None
+
+
+@dataclass(frozen=True)
+class DashboardSnapshot:
+    profile: Profile
+    agents: tuple[AgentHolding, ...]
+    inventory: Inventory
+    achievements: dict
+    leaderboard: tuple[LeaderboardEntry, ...]
+    chat_status: ChatStatus | None
+    slots: dict
+    reserved_agents: list[dict]
 
 
 @dataclass(frozen=True)

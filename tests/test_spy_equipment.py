@@ -44,7 +44,7 @@ async def holding(service, item, uid=1):
 async def spawn(service, event_type):
     event = (await service.manual_spawn(CHAT_ID, event_type=event_type, now=NOW)).event
     assert event
-    await service.attach_message(event.event_id, int(event.event_id[:8], 16))
+    await service.attach_message(event.event_id, int(event.event_id[:8], 16), now=NOW)
     return event
 
 
@@ -84,8 +84,10 @@ async def test_all_six_items_can_be_equipped_but_share_three_slots(service):
         assert result.status is (
             EquipmentStatus.SUCCESS if index < 3 else EquipmentStatus.NO_FREE_SLOT
         )
-    for slot in (1, 2, 3):
-        await service.unequip_item(chat_id=CHAT_ID, user_id=1, slot=slot)
+    for equipped in (await service.get_inventory(1)).equipped:
+        await service.unequip_item(
+            chat_id=CHAT_ID, user_id=1, slot=equipped.slot, expected_item_type=equipped.item_type
+        )
     for item in ("intel_file", "satellite_image", "access_code"):
         result = await service.equip_item(chat_id=CHAT_ID, user_id=1, item_type=item)
         assert result.status is EquipmentStatus.SUCCESS
@@ -100,7 +102,8 @@ async def test_wiretap_wears_only_on_bonus_duplicate_does_not_spend_and_last_use
     event, result, _ = await recruit(service)
     assert result.reward.amount == 1
     assert (await holding(service, "wiretap")).uses_remaining == 5
-    await service.cancel_publication(event.event_id, now=NOW)
+    await service.disable_chat(CHAT_ID, now=NOW)
+    await service.enable_chat(CHAT_ID, now=NOW)
     service.repository.context.rng = FixedRandom()
     for uses in range(5):
         event, result, args = await recruit(service)
@@ -108,7 +111,8 @@ async def test_wiretap_wears_only_on_bonus_duplicate_does_not_spend_and_last_use
         assert (await service.claim_event(**args)).status is ClaimStatus.ALREADY_CLAIMED
         item = await holding(service, "wiretap")
         assert item.uses_remaining == (4 - uses if uses < 4 else None)
-        await service.cancel_publication(event.event_id, now=NOW)
+        await service.disable_chat(CHAT_ID, now=NOW)
+        await service.enable_chat(CHAT_ID, now=NOW)
     item = await holding(service, "wiretap")
     assert item.amount == 1 and item.exchangeable_amount == 1
     assert not (await service.get_inventory(1)).equipped
@@ -122,7 +126,7 @@ async def test_used_item_cannot_be_exchanged_and_new_copies_are_separate(service
     slot = await equip(service, "wiretap", count=2)
     await grant_items(service, 1, {"radio": 2})
     event, _, _ = await recruit(service)
-    await service.unequip_item(chat_id=CHAT_ID, user_id=1, slot=slot)
+    await service.unequip_item(chat_id=CHAT_ID, user_id=1, slot=slot, expected_item_type="wiretap")
     item = await holding(service, "wiretap")
     assert (item.amount, item.exchangeable_amount, item.uses_remaining) == (2, 1, 4)
     first, repeated = await asyncio.gather(
@@ -150,7 +154,7 @@ async def test_equipped_pristine_is_reserved_until_unequipped(service):
     assert (
         await exchange(service, "chief_illegal")
     ).status is NpcStatus.INSUFFICIENT_RESOURCES
-    await service.unequip_item(chat_id=CHAT_ID, user_id=1, slot=slot)
+    await service.unequip_item(chat_id=CHAT_ID, user_id=1, slot=slot, expected_item_type="fake_passport")
     assert (await exchange(service, "chief_illegal")).status is NpcStatus.SUCCESS
     assert await holding(service, "fake_passport") is None
 
@@ -213,7 +217,8 @@ async def test_intel_file_boosts_mole_win_but_not_failed_accusation(service):
     )
     assert result.status is FindMoleGameStatus.FAILED
     assert (await holding(service, "intel_file")).uses_remaining == 3
-    await service.cancel_publication(event.event_id, now=NOW)
+    await service.disable_chat(CHAT_ID, now=NOW)
+    await service.enable_chat(CHAT_ID, now=NOW)
     for _ in range(3):
         event = await spawn(service, "find_mole")
         kw = dict(
@@ -307,7 +312,7 @@ async def test_unequipped_used_specimen_survives_restart(tmp_path):
     service = await initialized_service(tmp_path)
     slot = await equip(service, "wiretap")
     await recruit(service)
-    await service.unequip_item(chat_id=CHAT_ID, user_id=1, slot=slot)
+    await service.unequip_item(chat_id=CHAT_ID, user_id=1, slot=slot, expected_item_type="wiretap")
     config = service.settings
     await service.close()
     service = SpyGameService(config, rng=FixedRandom())
@@ -472,3 +477,39 @@ async def test_inventory_text_explains_effect_and_separate_exchange_balance(serv
     text = build_inventory_text(await service.get_inventory(1))
     assert "4/5" in text and "Для обмена: 1" in text
     assert "20%" in text and "нельзя обменять" in text
+
+
+@pytest.mark.asyncio
+async def test_old_telegram_button_cannot_remove_replacement_item(service):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from handlers.spy.callbacks import spy_callback
+    from handlers.spy.menu_views import _inventory_keyboard
+
+    await equip(service, "wiretap")
+    menu = _inventory_keyboard(await service.get_inventory(1))
+    original = menu.inline_keyboard[0][0].callback_data
+    assert len(original.encode()) <= 64
+    query = SimpleNamespace(
+        data=original, message=SimpleNamespace(message_id=7),
+        answer=AsyncMock(), edit_message_text=AsyncMock(),
+    )
+    update = SimpleNamespace(
+        callback_query=query, effective_user=SimpleNamespace(id=1),
+        effective_chat=SimpleNamespace(id=CHAT_ID, type="group"),
+    )
+    context = SimpleNamespace(bot_data={"spy_game": service})
+    await spy_callback(update, context)
+    assert not (await service.get_inventory(1)).equipped
+    assert await equip(service, "radio") == 1
+
+    for stale in (original, "spy:unequip:1"):
+        query.data = stale
+        query.edit_message_text.reset_mock()
+        await spy_callback(update, context)
+        inventory = await service.get_inventory(1)
+        assert [x.item_type for x in inventory.equipped] == ["radio"]
+        query.edit_message_text.assert_awaited_once()
+        keyboard = query.edit_message_text.await_args.kwargs["reply_markup"]
+        assert keyboard == _inventory_keyboard(inventory)

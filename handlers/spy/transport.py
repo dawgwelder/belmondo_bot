@@ -4,7 +4,7 @@ from __future__ import annotations
 from telegram import InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 from config import logger
-from telegram_utils import send_rich_message
+from telegram_utils import TelegramAPIError, send_rich_message
 from .cleanup import schedule_menu_cleanup
 
 
@@ -30,8 +30,11 @@ async def _send_rich(
             reply_markup=_markup_payload(reply_markup),
         )
         return int(payload["result"]["message_id"])
-    except Exception:
-        logger.exception("spy_game: sendRichMessage failed chat_id=%s", chat_id)
+    except Exception as error:
+        logger.warning(
+            "spy_game: sendRichMessage failed chat_id=%s error=%s",
+            chat_id, error if isinstance(error, TelegramAPIError) else type(error).__name__,
+        )
         message = await context.bot.send_message(
             chat_id=chat_id,
             text=fallback_text,

@@ -321,6 +321,8 @@ class ContactsRepository(RepositoryComponent):
                     recipe_id,
                 )
             metadata = json.loads(existing["metadata_json"])
+            if metadata.get("chat_id", chat_id) != chat_id:
+                return ContactExchangeResult(NpcStatus.WRONG_CHAT, operation_id, recipe_id)
             reward = DropReward(
                 metadata["reward_type"],
                 metadata["reward_id"],

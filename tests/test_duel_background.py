@@ -1,15 +1,10 @@
 import asyncio
-import sys
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
-
-sys.modules.setdefault(
-    "config",
-    SimpleNamespace(client=Mock(), logger=Mock(), TELEGRAM_MAX_MESSAGE_LENGTH=4096),
-)
 
 import handlers.duel as duel_handlers
 from spy_game.models import DuelWagerStatus
@@ -207,7 +202,7 @@ async def test_narration_does_not_block_or_resettle_and_cannot_be_cancelled(cont
     async def narrate(_duel, winner_key):
         narrating.set()
         await release.wait()
-        return {"winner": winner_key, "narration": "Done", "reason": "Server result"}
+        return {"winner": "opponent", "narration": "Done", "reason": "Server result"}
 
     narrator = AsyncMock(side_effect=narrate)
     monkeypatch.setattr(duel_handlers, "_narrate_wagered_duel", narrator)
@@ -259,7 +254,7 @@ async def test_stale_narration_cannot_publish_or_remove_replacement(context, mon
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["connect", "stream"])
-@pytest.mark.parametrize("operation", ["scenario", "narration", "judgement"])
+@pytest.mark.parametrize("operation", ["scenario", "narration"])
 async def test_duel_model_timeout_covers_connection_and_stream(monkeypatch, phase, operation):
     closed = asyncio.Event()
 
@@ -283,7 +278,7 @@ async def test_duel_model_timeout_covers_connection_and_stream(monkeypatch, phas
 
     monkeypatch.setattr(duel_handlers, "DUEL_MODEL_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(
-        duel_handlers, "client", SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        duel_handlers, "get_client", lambda: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     )
     if operation == "scenario":
         pending = duel_handlers._generate_scenario("one", "two")
@@ -296,14 +291,234 @@ async def test_duel_model_timeout_covers_connection_and_stream(monkeypatch, phas
             "scenario": SCENARIO,
             "actions": {"1": "defend", "2": "attack"},
         }
-        pending = (
-            duel_handlers._narrate_wagered_duel(duel, "opponent")
-            if operation == "narration"
-            else duel_handlers._judge_duel(duel)
-        )
+        pending = duel_handlers._narrate_wagered_duel(duel, "opponent")
     result = await asyncio.wait_for(pending, timeout=1)
     if operation == "scenario":
         assert result in duel_handlers._FALLBACK_SCENARIOS
     else:
-        assert result["winner"] == ("opponent" if operation == "narration" else "challenger")
+        assert "two" in result["narration"]
     assert closed.is_set() is (phase == "stream")
+
+
+async def _start_wager(context):
+    await duel_handlers.duel(command(), context)
+    await context.application.wait_tasks()
+    return next(iter(context.chat_data["duels"]))
+
+
+async def _assert_settlement(service, duel_id, resolution, balances):
+    row = await service.get_duel_wager(duel_id)
+    assert row.resolution == resolution
+    actual = [
+        next(a.amount for a in await service.get_agents(uid) if a.agent_type == "informant")
+        for uid in (1, 2)
+    ]
+    assert actual == balances
+    history = await service.database.read(
+        lambda conn: conn.execute(
+            "SELECT outcome FROM spy_duel_history WHERE duel_id = ?", (duel_id,)
+        ).fetchall()
+    )
+    assert [entry["outcome"] for entry in history] == [resolution]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_move", [False, True])
+async def test_restored_duel_uses_original_deadline_and_tick_releases_chat(context, first_move):
+    service = context.bot_data["spy_game"]
+    duel_id = await _start_wager(context)
+    await duel_handlers.duel_callback(callback(duel_id, 2, "accept"), context)
+    wager = await service.get_duel_wager(duel_id)
+    context.chat_data.clear()
+    context.job_queue.run_once.reset_mock()
+
+    if first_move:
+        await duel_handlers.duel_callback(callback(duel_id, 1, "move:defend"), context)
+    else:
+        await duel_handlers.duel(command(), context)
+    timeout = context.job_queue.run_once.call_args
+    assert timeout.args == (duel_handlers.duel_move_timeout, wager.expires_at)
+    assert timeout.kwargs["data"]["message_id"] == 900
+
+    await service.tick(now=wager.expires_at + timedelta(seconds=1))
+    await _assert_settlement(
+        service, duel_id,
+        "move_timeout" if first_move else "move_timeout_no_moves",
+        [11, 9] if first_move else [10, 10],
+    )
+    replacement = await _start_wager(context)
+    assert replacement != duel_id
+    stale = callback(duel_id, 2, "move:attack")
+    await duel_handlers.duel_callback(stale, context)
+    assert "принят" not in stale.callback_query.answer.await_args.args[0]
+    assert list(context.chat_data["duels"]) == [replacement]
+    assert (await service.get_duel_wager(replacement)).status is DuelWagerStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_late_move_does_not_reopen_technical_win(context):
+    service = context.bot_data["spy_game"]
+    duel_id = await _start_wager(context)
+    await duel_handlers.duel_callback(callback(duel_id, 2, "accept"), context)
+    await duel_handlers.duel_callback(callback(duel_id, 1, "move:defend"), context)
+    wager = await service.get_duel_wager(duel_id)
+    await service.tick(now=wager.expires_at + timedelta(seconds=1))
+
+    late = callback(duel_id, 2, "move:attack")
+    await duel_handlers.duel_callback(late, context)
+
+    assert "принят" not in late.callback_query.answer.await_args.args[0]
+    assert "Победитель: @agent1" in late.callback_query.edit_message_text.await_args.args[0]
+    assert not late.callback_query.edit_message_text.await_args.kwargs.get("reply_markup")
+    assert context.chat_data["duels"] == {}
+    await _assert_settlement(service, duel_id, "move_timeout", [11, 9])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["answer", "edit_message_text"])
+async def test_second_move_after_restart_frees_chat_despite_telegram_failure(context, monkeypatch, failure):
+    service = context.bot_data["spy_game"]
+    duel_id = await _start_wager(context)
+    await duel_handlers.duel_callback(callback(duel_id, 2, "accept"), context)
+    await duel_handlers.duel_callback(callback(duel_id, 1, "move:defend"), context)
+    context.chat_data.clear()
+    last = callback(duel_id, 2, "move:attack")
+    getattr(last.callback_query, failure).side_effect = RuntimeError("Telegram unavailable")
+    monkeypatch.setattr(
+        duel_handlers, "_narrate_wagered_duel",
+        AsyncMock(return_value={"winner": "challenger", "narration": "Done", "reason": "Server"}),
+    )
+
+    await duel_handlers.duel_callback(last, context)
+    assert await context.application.wait_tasks() == [None, None]
+    assert context.chat_data["duels"] == {}
+    await _assert_settlement(service, duel_id, "moves", [11, 9])
+    assert await _start_wager(context) != duel_id
+
+
+@pytest.mark.asyncio
+async def test_pending_restart_rearms_timer_and_handles_refund(context):
+    service = context.bot_data["spy_game"]
+    duel_id = await _start_wager(context)
+    wager = await service.get_duel_wager(duel_id)
+    context.chat_data.clear()
+    context.job_queue.run_once.reset_mock()
+    await duel_handlers.duel(command(), context)
+    timer = context.job_queue.run_once.call_args
+    assert timer.args == (duel_handlers.duel_accept_timeout, wager.expires_at)
+    context.job = SimpleNamespace(data=timer.kwargs["data"])
+    context.bot.edit_message_text = AsyncMock(side_effect=RuntimeError("Telegram unavailable"))
+    await service.tick(now=wager.expires_at + timedelta(seconds=1))
+    await duel_handlers.duel_accept_timeout(context)
+    context.bot.edit_message_text.assert_awaited_once()
+    assert context.chat_data["duels"] == {}
+    await _assert_settlement(service, duel_id, "accept_timeout", [10, 10])
+
+
+@pytest.mark.asyncio
+async def test_only_opponent_can_accept_challenge(context):
+    duel_id = await _start_wager(context)
+    wrong = callback(duel_id, 1, "accept")
+    await duel_handlers.duel_callback(wrong, context)
+    wrong.callback_query.answer.assert_awaited_once_with(
+        "Эта кнопка предназначена только вызванному дуэлянту.", show_alert=True
+    )
+    assert context.chat_data["duels"][duel_id]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_mentioned_username_is_bound_to_user_id_on_accept(context):
+    challenge = command()
+    challenge.message.reply_to_message = None
+    challenge.message.entities = [SimpleNamespace(type="mention")]
+    challenge.message.parse_entity = lambda _: "@AGENT2"
+    context.args = ["@AGENT2"]
+    await duel_handlers.duel(challenge, context)
+    await context.application.wait_tasks()
+    duel_id = next(iter(context.chat_data["duels"]))
+    assert context.chat_data["duels"][duel_id]["players"]["opponent"]["id"] is None
+
+    await duel_handlers.duel_callback(callback(duel_id, 2, "accept"), context)
+
+    duel = context.chat_data["duels"][duel_id]
+    assert duel["status"] == "choosing"
+    assert duel["players"]["opponent"]["id"] == 2
+    assert (await context.bot_data["spy_game"].get_duel_wager(duel_id)).opponent_user_id == 2
+
+
+@pytest.mark.asyncio
+async def test_outsider_cannot_choose_a_move(context):
+    duel_id = await _start_wager(context)
+    await duel_handlers.duel_callback(callback(duel_id, 2, "accept"), context)
+    outsider = callback(duel_id, 42, "move:attack")
+    await duel_handlers.duel_callback(outsider, context)
+    outsider.callback_query.answer.assert_awaited_once_with(
+        "Наблюдатели не могут вмешиваться в дуэль.", show_alert=True
+    )
+    assert not context.chat_data["duels"][duel_id]["actions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uid, action", [(1, "cancel"), (2, "decline")])
+async def test_pending_callback_returns_stake(context, uid, action):
+    duel_id = await _start_wager(context)
+    await duel_handlers.duel_callback(callback(duel_id, uid, action), context)
+    assert not context.chat_data["duels"]
+    await _assert_settlement(context.bot_data["spy_game"], duel_id, action, [10, 10])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [["-5"], ["3.0"], ["1", "3"], ["bad"], ["2"], ["@other", "1"], ["²"]])
+async def test_invalid_reply_stake_never_generates_or_reserves(context, args):
+    context.args = args
+    challenge = command()
+    await duel_handlers.duel(challenge, context)
+    await context.application.wait_tasks()
+    duel_handlers._generate_scenario.assert_not_awaited()
+    assert not context.chat_data["duels"]
+    challenge.message.reply_text.assert_awaited_once()
+    service = context.bot_data["spy_game"]
+    assert (await service.get_active_duel_wager(-100)).status is DuelWagerStatus.NOT_FOUND
+    assert next(agent.amount for agent in await service.get_agents(1) if agent.agent_type == "informant") == 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [["5", "@agent2"], ["@agent2", "3", "5"], ["@agent2", "-5"]])
+async def test_invalid_mention_stake_does_not_start_duel(context, args):
+    challenge = command()
+    challenge.message.reply_to_message = None
+    challenge.message.entities = [SimpleNamespace(type="mention")]
+    challenge.message.parse_entity = lambda _: "@agent2"
+    context.args = args
+    await duel_handlers.duel(challenge, context)
+    assert not context.application.tasks
+    assert not context.chat_data["duels"]
+    challenge.message.reply_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount", [1, 3, 5])
+@pytest.mark.parametrize("target", ["reply", "mention", "text_mention"])
+async def test_valid_duel_commands_reserve_exact_amount(context, amount, target):
+    challenge = command()
+    if target != "reply":
+        label = "Agent Two" if target == "text_mention" else "@agent2"
+        challenge.message.reply_to_message = None
+        challenge.message.entities = [SimpleNamespace(type=target, user=user(2))]
+        challenge.message.parse_entity = lambda _: label
+        context.args = label.split()
+    context.args.append(str(amount))
+    await duel_handlers.duel(challenge, context)
+    await context.application.wait_tasks()
+    wager = await context.bot_data["spy_game"].get_active_duel_wager(-100)
+    assert wager.status is DuelWagerStatus.PENDING
+    assert wager.stake_amount == amount
+
+
+@pytest.mark.asyncio
+async def test_pause_keeps_wager_settlement_available(context):
+    duel_id = await _start_wager(context)
+    await duel_handlers.duel_callback(callback(duel_id, 2, "accept"), context)
+    context.bot_data["paused"] = True
+    await duel_handlers.duel_callback(callback(duel_id, 1, "forfeit"), context)
+    await _assert_settlement(context.bot_data["spy_game"], duel_id, "forfeit", [9, 11])

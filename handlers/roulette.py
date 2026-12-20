@@ -2,6 +2,7 @@
 
 import random
 import secrets
+from time import monotonic
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
@@ -11,10 +12,17 @@ from state import ensure_chat_state
 
 ROULETTE_CALLBACK_PATTERN = r"^roulette:"
 ROULETTE_CHAMBERS = 6
+ROULETTE_IDLE_SECONDS = 5 * 60
 
 
 def _roulette_store(context: ContextTypes.DEFAULT_TYPE) -> dict:
-    return ensure_chat_state(context)["roulette_games"]
+    games = ensure_chat_state(context)["roulette_games"]
+    # There is at most one round per chat. Its keyboard may have been deleted.
+    if games:
+        current = next(iter(games.values()))
+        if "expires_at" in current and monotonic() >= current["expires_at"]:
+            games.pop(current["id"])
+    return games
 
 
 def _display_name(user) -> str:
@@ -96,9 +104,16 @@ async def start_roulette(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     }
     games[game_id] = game
 
-    await source_message.reply_text(
-        _active_text(game), reply_markup=_roulette_keyboard(game_id)
-    )
+    try:
+        sent = await source_message.reply_text(
+            _active_text(game), reply_markup=_roulette_keyboard(game_id)
+        )
+        game["message_id"] = sent.message_id
+        game["expires_at"] = monotonic() + ROULETTE_IDLE_SECONDS
+    except BaseException:
+        if games.get(game_id) is game:
+            games.pop(game_id)
+        raise
     logger.info(
         "roulette: started chat=%s game=%s bullet_chamber=%s",
         update.effective_chat.id,
@@ -121,7 +136,10 @@ async def roulette_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     game_id = parts[1]
     games = _roulette_store(context)
     game = games.get(game_id)
-    if game is None:
+    if game is None or (
+        "message_id" in game
+        and game["message_id"] != getattr(query.message, "message_id", None)
+    ):
         await query.answer(
             "Эта рулетка уже завершена или потеряна после перезапуска.",
             show_alert=True,
@@ -139,6 +157,7 @@ async def roulette_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         game["player_order"].append(user_id)
 
     game["pulls_taken"] += 1
+    game["expires_at"] = monotonic() + ROULETTE_IDLE_SECONDS
     game["players"][player_key]["pulls"] += 1
 
     if game["pulls_taken"] == game["bullet_chamber"]:

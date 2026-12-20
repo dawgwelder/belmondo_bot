@@ -7,6 +7,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from time_utils import moscow_now
+
 
 @dataclass(frozen=True)
 class MemberTouch:
@@ -49,10 +51,11 @@ class ActivityTracker:
         key = (chat_id, user_id)
         async with self._lock:
             self._touch_locked(chat_id, user_id, now, title)
-            previous = self._last_user_activity.get(key)
-            if previous is not None and now - previous < self._debounce:
-                return False
-            self._last_user_activity[key] = now
+            if self._debounce:
+                previous = self._last_user_activity.get(key)
+                if previous is not None and now - previous < self._debounce:
+                    return False
+                self._last_user_activity[key] = now
             self._counts[chat_id] += 1
             return True
 
@@ -68,8 +71,15 @@ class ActivityTracker:
         async with self._lock:
             self._touch_locked(chat_id, user_id, now, title)
 
-    async def drain(self) -> dict[int, int]:
+    async def drain(self, *, now: datetime | None = None) -> dict[int, int]:
         async with self._lock:
+            if self._last_user_activity:
+                cutoff = (now or moscow_now()) - self._debounce
+                self._last_user_activity = {
+                    key: last
+                    for key, last in self._last_user_activity.items()
+                    if last > cutoff
+                }
             drained = dict(self._counts)
             self._counts.clear()
             return drained

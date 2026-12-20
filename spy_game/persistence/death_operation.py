@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 from datetime import datetime, timedelta
-from ..models import DeathOperationResult, DeathOperationStatus, Reward
+from ..models import AgentHolding, DeathOperationResult, DeathOperationStatus, Reward
 from .economy import EconomyRepository
 from .lifecycle import LifecycleRepository
 from .base import RepositoryComponent, RepositoryContext, _iso, _datetime
@@ -31,6 +32,9 @@ class DeathOperationRepository(RepositoryComponent):
         username: str | None,
         display_name: str | None,
         now: datetime,
+        *,
+        request_id: str | None = None,
+        confirmation_token: str | None = None,
     ) -> DeathOperationResult:
         event = connection.execute(
             "SELECT * FROM game_events WHERE id = ?",
@@ -55,7 +59,37 @@ class DeathOperationRepository(RepositoryComponent):
             )
         if event["status"] == "expired":
             return DeathOperationResult(DeathOperationStatus.EXPIRED, event_id)
+        participant = connection.execute(
+            """
+            SELECT status, payload_json FROM event_participants
+            WHERE event_id = ? AND user_id = ?
+            """,
+            (event_id, user_id),
+        ).fetchone()
+        payload = {}
+        if participant:
+            try:
+                data = json.loads(participant["payload_json"])
+                if isinstance(data, dict):
+                    payload = data
+            except (TypeError, json.JSONDecodeError):
+                pass
         if event["status"] != "active":
+            if (
+                event["winner_user_id"] == user_id
+                and confirmation_token
+                and payload.get("confirmation_token") == confirmation_token
+                and payload.get("outcome") in {"won", "lost"}
+            ):
+                return DeathOperationResult(
+                    DeathOperationStatus(payload["outcome"]),
+                    event_id,
+                    staked=tuple(AgentHolding(**item) for item in payload["staked"]),
+                    rewards=tuple(Reward(**item) for item in payload["rewards"]),
+                    winner_user_id=user_id,
+                    event_message_id=event["message_id"],
+                    replayed=True,
+                )
             return DeathOperationResult(
                 DeathOperationStatus.ALREADY_RESOLVED,
                 event_id,
@@ -79,37 +113,50 @@ class DeathOperationRepository(RepositoryComponent):
             {"agent_type": holding.agent_type, "amount": holding.amount}
             for holding in staked
         ]
-        participant = connection.execute(
-            """
-            SELECT status, payload_json FROM event_participants
-            WHERE event_id = ? AND user_id = ?
-            """,
-            (event_id, user_id),
-        ).fetchone()
-        pending_is_current = False
-        if participant is not None and participant["status"] == "pending":
-            try:
-                pending_payload = json.loads(participant["payload_json"])
-                confirmation_expires_at = _datetime(
-                    pending_payload.get("confirmation_expires_at")
+        terms = {
+            "staked": stake_payload,
+            "success_percent": self.settings.death_operation_success_percent,
+            "reward_multiplier": self.settings.death_operation_reward_multiplier,
+        }
+        try:
+            expires_at = _datetime(payload.get("confirmation_expires_at"))
+        except (TypeError, ValueError):
+            expires_at = None
+        valid_preview = (
+            participant is not None
+            and participant["status"] == "pending"
+            and payload.get("confirmation_token")
+            and expires_at is not None
+            and expires_at > now
+            and all(payload.get(key) == value for key, value in terms.items())
+        )
+        # A preview never spends agents, including after a lost Telegram reply
+        # or when an older installation left a tokenless pending participant.
+        if confirmation_token is None:
+            if request_id and payload.get("preview_id") == request_id:
+                if not valid_preview:
+                    return DeathOperationResult(
+                        DeathOperationStatus.STALE_CONFIRMATION, event_id
+                    )
+                return DeathOperationResult(
+                    DeathOperationStatus.CONFIRMATION_REQUIRED,
+                    event_id,
+                    staked=staked,
+                    confirmation_expires_at=expires_at,
+                    confirmation_token=payload["confirmation_token"],
+                    replayed=True,
                 )
-                pending_is_current = (
-                    confirmation_expires_at is not None
-                    and confirmation_expires_at > now
-                    and pending_payload.get("staked") == stake_payload
-                )
-            except (AttributeError, TypeError, json.JSONDecodeError, ValueError):
-                pending_is_current = False
-
-        if not pending_is_current:
+            token = secrets.token_hex(10)
             confirmation_expires_at = min(
                 now
                 + timedelta(seconds=self.settings.death_operation_confirmation_seconds),
                 _datetime(event["expires_at"]),
             )
-            payload = json.dumps(
+            preview = json.dumps(
                 {
-                    "staked": stake_payload,
+                    **terms,
+                    "preview_id": request_id,
+                    "confirmation_token": token,
                     "confirmation_expires_at": _iso(confirmation_expires_at),
                 },
                 ensure_ascii=False,
@@ -125,13 +172,24 @@ class DeathOperationRepository(RepositoryComponent):
                     payload_json = excluded.payload_json,
                     updated_at = excluded.updated_at
                 """,
-                (event_id, user_id, payload, now_value, now_value),
+                (event_id, user_id, preview, now_value, now_value),
             )
             return DeathOperationResult(
                 DeathOperationStatus.CONFIRMATION_REQUIRED,
                 event_id,
                 staked=staked,
                 confirmation_expires_at=confirmation_expires_at,
+                confirmation_token=token,
+            )
+
+        if (
+            not valid_preview
+            or not request_id
+            or request_id == payload.get("preview_id")
+            or confirmation_token != payload["confirmation_token"]
+        ):
+            return DeathOperationResult(
+                DeathOperationStatus.STALE_CONFIRMATION, event_id
             )
 
         claimed = connection.execute(
@@ -230,7 +288,19 @@ class DeathOperationRepository(RepositoryComponent):
             SET status = 'resolved', payload_json = ?, updated_at = ?
             WHERE event_id = ? AND user_id = ?
             """,
-            (metadata, now_value, event_id, user_id),
+            (
+                json.dumps(
+                    {
+                        **metadata_data,
+                        "outcome": outcome,
+                        "confirmation_token": confirmation_token,
+                    },
+                    separators=(",", ":"),
+                ),
+                now_value,
+                event_id,
+                user_id,
+            ),
         )
         return DeathOperationResult(
             DeathOperationStatus.WON if won else DeathOperationStatus.LOST,
@@ -238,4 +308,5 @@ class DeathOperationRepository(RepositoryComponent):
             staked=staked,
             rewards=tuple(rewards),
             winner_user_id=user_id,
+            event_message_id=event["message_id"],
         )

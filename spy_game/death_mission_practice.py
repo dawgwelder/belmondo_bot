@@ -116,11 +116,12 @@ class DeathMissionPractice:
                 if previous["request_hash"] == request_hash
                 else self.view(row, "IDEMPOTENCY_CONFLICT")
             )
+        if row["status"] != "in_run":
+            # A terminal rehearsal with archived replies must stay closed.
+            return self.view(row, "ALREADY_FINISHED")
         error = None
         state = json.loads(row["state_json"])
-        if row["status"] != "in_run":
-            error = "ALREADY_FINISHED"
-        elif revision != row["revision"]:
+        if revision != row["revision"]:
             error = "STALE_REVISION"
         elif action == "action":
             try:

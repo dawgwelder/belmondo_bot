@@ -296,7 +296,7 @@ def _inventory_keyboard(inventory: Inventory) -> InlineKeyboardMarkup | None:
             [
                 InlineKeyboardButton(
                     f"Снять: {item.display_name}",
-                    callback_data=f"spy:unequip:{equipped.slot}",
+                    callback_data=f"spy:unequip:{equipped.slot}_{item.id}",
                 )
             ]
         )

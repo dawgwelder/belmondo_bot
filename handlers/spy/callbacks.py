@@ -1,6 +1,8 @@
 """Spy Clicker Telegram callbacks."""
 from __future__ import annotations
 
+import re
+
 from telegram import Update
 from telegram.ext import ContextTypes
 from .callback_contacts import handle_exchange, handle_npc
@@ -17,6 +19,7 @@ from .callback_menu import handle_menu
 from .callback_operations import handle_cooperate, handle_death
 from .chase import handle_chase
 from .callback_recruitment import handle_claim
+from .constants import SPY_CALLBACK_PATTERN
 from .context import _service
 from .missions import _death_mission_callback
 from .achievements import handle_archive
@@ -32,16 +35,15 @@ async def spy_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     chat = update.effective_chat
     if query is None or user is None or chat is None:
         return
-    parts = (query.data or "").split(":")
-    if len(parts) != 3 or parts[0] != "spy":
+    if not isinstance(query.data, str) or not re.fullmatch(SPY_CALLBACK_PATTERN, query.data):
         await query.answer("Некорректный сигнал.", show_alert=True)
         return
+    _, category, value = query.data.split(":", 2)
     service = _service(context)
     if _is_group(chat) and not getattr(user, "is_bot", False):
         await service.touch_member(
             chat.id, user.id, title=getattr(chat, "title", None)
         )
-    category, value = parts[1], parts[2]
     handler = EXACT_ACTIONS.get(category)
     if handler is None:
         handler = next(
@@ -72,6 +74,7 @@ EXACT_ACTIONS = {
     "cooperate": handle_cooperate,
     "chase": handle_chase,
     "death": handle_death,
+    "deathconfirm": handle_death,
     "prestige": handle_prestige,
     "claim": handle_claim,
 }

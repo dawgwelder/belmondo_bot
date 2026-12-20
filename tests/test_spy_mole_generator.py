@@ -104,7 +104,7 @@ async def test_generated_case_saved_once_shared_by_inline_html5_and_restart(
         )
         assert await publish_spy_event(context, event) == 42
         assert "Север" in captured["text"] and "Досье" in captured["text"]
-        await service.attach_message(event.event_id, 42)
+        await service.attach_message(event.event_id, 42, now=NOW)
         run = await service.start_find_mole_game(
             chat_id=CHAT_ID,
             message_id=42,

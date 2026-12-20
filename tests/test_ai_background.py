@@ -1,20 +1,13 @@
 import asyncio
-import sys
 from collections import deque
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 from telegram import Chat, Message, Update, User
 from telegram.ext import Application, TypeHandler
 
-from time_utils import MOSCOW
-
-sys.modules.setdefault(
-    "config",
-    SimpleNamespace(client=Mock(), logger=Mock(), TELEGRAM_MAX_MESSAGE_LENGTH=4096, tz=MOSCOW),
-)
 
 from handlers import ai
 from handlers.tldr import tldr
@@ -57,7 +50,7 @@ def request(chat_id=1):
 @pytest.fixture
 def model(monkeypatch):
     create = AsyncMock()
-    monkeypatch.setattr(ai, "client", SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    monkeypatch.setattr(ai, "get_client", lambda: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
     monkeypatch.setattr(ai, "ensure_master_in_chat_for_ai", AsyncMock(return_value=True))
     monkeypatch.setattr(ai, "parse_stream", AsyncMock(return_value="answer"))
     return create
@@ -71,6 +64,7 @@ async def test_chat_reply_returns_before_model_and_reserves_only_one_request(mod
     async def blocked(**kwargs):
         entered.set()
         await release.wait()
+        return AsyncMock()
 
     model.side_effect = blocked
     await ai.process_ai_response(update, context)
@@ -83,7 +77,6 @@ async def test_chat_reply_returns_before_model_and_reserves_only_one_request(mod
     release.set()
     await active
     assert "ai_task" not in context.chat_data
-    assert not context.chat_data["ai_lock"].locked()
     context.bot.send_message.assert_awaited_once()
 
 
@@ -135,7 +128,6 @@ async def test_timeout_releases_chat_and_cancels_model(model, monkeypatch, durin
     await asyncio.wait_for(context.application.tasks[-1], 1)
     assert cancelled.is_set()
     assert "ai_task" not in context.chat_data
-    assert not context.chat_data["ai_lock"].locked()
     assert not any(message["role"] == "assistant" for message in context.chat_data["chat_deque"])
     assert "слишком много времени" in context.bot.send_message.call_args.kwargs["text"]
 
@@ -158,7 +150,6 @@ async def test_clear_context_cancels_pending_reply_before_reset(model):
     assert task.cancelled()
     assert not context.chat_data["chat_deque"]
     assert "ai_task" not in context.chat_data
-    assert not context.chat_data["ai_lock"].locked()
     context.bot.send_message.assert_awaited_once_with(chat_id=1, text="Контекст очищен")
 
 
@@ -304,6 +295,7 @@ async def test_sequential_telegram_queue_handles_next_update_while_model_waits(m
     async def blocked(**kwargs):
         entered.set()
         await release.wait()
+        return AsyncMock()
 
     async def dispatch(update, context):
         if update.update_id == 1:
@@ -339,3 +331,99 @@ async def test_sequential_telegram_queue_handles_next_update_while_model_waits(m
         if active := application.chat_data.get(1, {}).get("ai_task"):
             await asyncio.gather(active, return_exceptions=True)
         application._running = False
+
+
+@pytest.mark.asyncio
+async def test_paused_prediction_button_acknowledges_without_calling_model(model):
+    update, context = request()
+    update.callback_query = SimpleNamespace(answer=AsyncMock(), edit_message_text=AsyncMock())
+    context.bot_data["paused"] = True
+    await ai.magic_prediction_callback(update, context)
+    assert not context.application.tasks
+    update.callback_query.answer.assert_awaited_once()
+    model.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["empty", "delivery", "model"])
+async def test_context_survives_undelivered_reply(model, monkeypatch, failure):
+    update, context = request()
+    previous = [{"role": "user", "content": "previous"}, {"role": "assistant", "content": "ok"}]
+    history = ensure_chat_state(context)["chat_deque"]
+    history.extend(previous)
+    if failure == "empty":
+        monkeypatch.setattr(ai, "parse_stream", AsyncMock(return_value=" "))
+    elif failure == "delivery":
+        context.bot.send_message.side_effect = [RuntimeError("failed"), None]
+    else:
+        model.side_effect = RuntimeError("offline")
+    await ai.process_ai_response(update, context)
+    await context.application.tasks[-1]
+    assert list(history) == previous
+    assert "ошибка" in context.bot.send_message.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["sender", "reply"])
+async def test_reply_without_sender_is_ignored(model, source):
+    update, context = request()
+    if source == "sender":
+        update.message.from_user = None
+    else:
+        update.message.reply_to_message.from_user = None
+    await ai.process_ai_response(update, context)
+    assert not context.application.tasks
+
+
+@pytest.mark.asyncio
+async def test_cancel_removes_busy_indicator(monkeypatch):
+    update, context = request()
+    placeholder = SimpleNamespace(delete=AsyncMock())
+    monkeypatch.setattr(ai, "_send_placeholder", AsyncMock(return_value=placeholder))
+    with pytest.raises(asyncio.CancelledError):
+        async with ai._animated_placeholder(update, context, ["wait"], log_prefix="test"):
+            raise asyncio.CancelledError
+    placeholder.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected", [True, False])
+@pytest.mark.parametrize("tarot", [False, True])
+async def test_plain_text_fallback_only_follows_confirmed_rejection(monkeypatch, tarot, rejected):
+    _, context = request()
+    context.bot.token = "test"
+    error = ai.TelegramAPIError("HTTP 400" if rejected else "timeout", rejected=rejected)
+    monkeypatch.setattr(ai, "send_rich_message", AsyncMock(side_effect=error))
+    if tarot:
+        spread = [{"time": "прошлое", "card": "Шут", "orientation": "прямая"}]
+        await ai._send_tarot_structured(context, 1, spread, "Сохранённый ответ")
+    else:
+        await ai._send_ai_horoscope_structured(context, 1, "Сохранённый ответ")
+    ai.send_rich_message.assert_awaited_once()
+    context.bot.send_message.assert_awaited_once()
+    text = context.bot.send_message.await_args.kwargs["text"]
+    assert ("Сохранённый ответ" in text) == rejected
+    if tarot and rejected:
+        assert "Шут" in text
+
+
+@pytest.mark.asyncio
+async def test_truncated_summary_is_not_delivered(monkeypatch):
+    from handlers import tldr as handler
+    from telegram_utils import IncompleteStreamError
+    from tldr.summarize import ChatMessage
+
+    update, context = request()
+    update.effective_chat.type = "supergroup"
+    update.message.date = datetime.now(timezone.utc)
+    context.args = ["1"]
+    monkeypatch.setattr(handler, "ensure_master_in_chat_for_ai", AsyncMock(return_value=True))
+    monkeypatch.setattr(ai, "_send_placeholder", AsyncMock(return_value=None))
+    history = AsyncMock(return_value=[ChatMessage(9, "Tester", "sample")])
+    monkeypatch.setattr(handler, "fetch_chat_text_messages", history)
+    monkeypatch.setattr(handler, "_generate_text", AsyncMock(side_effect=IncompleteStreamError()))
+    await handler.tldr(update, context)
+    await context.application.tasks[-1]
+    history.assert_awaited_once_with(1, 1, exclude_message_id=10, before_date=update.message.date)
+    context.bot.send_message.assert_awaited_once()
+    assert "не закончила" in context.bot.send_message.await_args.kwargs["text"]

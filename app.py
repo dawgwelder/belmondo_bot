@@ -1,6 +1,8 @@
 """Application bootstrap: build the Telegram Application and register handlers."""
 
 import asyncio
+from contextlib import AsyncExitStack
+from functools import partial
 
 from telegram import Update
 from telegram.ext import (
@@ -11,7 +13,7 @@ from telegram.ext import (
     filters,
 )
 
-from config import logger
+from config import close_client, load_config, logger
 from handlers.ai import (
     MAGIC_PREDICTION_CALLBACK,
     ai_horoscope,
@@ -56,35 +58,40 @@ from handlers.spy_game import (
 )
 from handlers.tldr import tldr
 from horoscope import close_horoscope_http_client
+from media_assets import check_media_resources
 from spy_game import SpyGameService, SpySettings
+from spy_game.death_mission_ui import publish_pending
 from spy_game.narrator import build_narrator
 from spy_game.webapp import SpyWebAppServer, SpyWebAppSettings
 from state import vars_dict
+from triggers import trigger_media_paths
+from utils import validate_spam_mode
 
 
 def _build_handlers() -> list:
+    command = partial(CommandHandler, filters=filters.UpdateType.MESSAGE)
     return [
-        CommandHandler("quote", quote),
-        CommandHandler("goblin", send_goblin),
-        CommandHandler("oxxxy", send_oxxxy),
-        CommandHandler("day", show_day),
-        CommandHandler("holiday", show_holidays),
-        CommandHandler("zavod", send_morning),
-        CommandHandler("roll", roll_dice),
-        CommandHandler("horoscope", godnoscope),
-        CommandHandler("horoscope_mail", get_horoscope),
-        CommandHandler("pause", paused),
-        CommandHandler("ai_horoscope", ai_horoscope),
-        CommandHandler("clear_context", clear_context),
-        CommandHandler("tarot", tarot),
-        CommandHandler("magic_prediction", magic_prediction),
-        CommandHandler("tldr", tldr),
-        CommandHandler("duel", duel),
-        CommandHandler("duel_cancel", duel_cancel),
-        CommandHandler("game", game),
-        CommandHandler("game_cancel", game_cancel),
-        CommandHandler("spy", spy_menu),
-        CommandHandler("spy_admin", spy_admin),
+        command("quote", quote),
+        command("goblin", send_goblin),
+        command("oxxxy", send_oxxxy),
+        command("day", show_day),
+        command("holiday", show_holidays),
+        command("zavod", send_morning),
+        command("roll", roll_dice),
+        command("horoscope", godnoscope),
+        command("horoscope_mail", get_horoscope),
+        command("pause", paused),
+        command("ai_horoscope", ai_horoscope),
+        command("clear_context", clear_context),
+        command("tarot", tarot),
+        command("magic_prediction", magic_prediction),
+        command("tldr", tldr),
+        command("duel", duel),
+        command("duel_cancel", duel_cancel),
+        command("game", game),
+        command("game_cancel", game_cancel),
+        command("spy", spy_menu),
+        command("spy_admin", spy_admin),
     ]
 
 
@@ -105,69 +112,11 @@ def _build_callback_handlers() -> list:
     ]
 
 
-async def main(mode: str = "dev", spam_mode: str = "medium", token: str = None) -> None:
-    """Initialize and run the bot."""
-    application = None
-    spy_service = None
-    spy_webapp = None
-    vars_dict["spam_mode"] = spam_mode
+async def _deliver_mission_results(context) -> None:
+    await publish_pending(context.bot_data["spy_game"], context.bot)
 
-    if mode not in ["dev", "prod"]:
-        logger.error("Bot start: FAIL! Invalid mode")
-        return
 
-    if mode == "dev":
-        vars_dict["self_id"] = vars_dict["self_id_dev"]
-
-    application = (
-        Application.builder()
-        .token(token)
-        .read_timeout(1000)
-        .connect_timeout(1000)
-        .build()
-    )
-
-    logger.info("Bot start: success!")
-
-    application.bot_data.update(vars_dict)
-
-    spy_settings = SpySettings.from_env(mode)
-    spy_service = SpyGameService(spy_settings)
-    try:
-        await spy_service.initialize()
-    except Exception:
-        await spy_service.close()
-        raise
-    try:
-        application.bot_data["spy_game"] = spy_service
-        application.bot_data["spy_narrator"] = build_narrator(
-            spy_settings,
-            spy_service.database,
-        )
-        spy_webapp_settings = SpyWebAppSettings.from_env()
-        if spy_webapp_settings.enabled:
-            spy_webapp = SpyWebAppServer(
-                spy_service,
-                token,
-                spy_webapp_settings,
-                bot=application.bot,
-            )
-            application.bot_data["spy_webapp"] = spy_webapp
-    except Exception:
-        await spy_service.close()
-        raise
-    logger.info(
-        "Spy game initialized: enabled=%s director=%s narrator=%s webapp=%s "
-        "mode=%s allowed_chats=%s db=%s",
-        spy_settings.enabled,
-        spy_settings.llm_director_enabled,
-        spy_settings.llm_narrator_enabled,
-        spy_webapp_settings.enabled,
-        mode,
-        len(spy_settings.allowed_chat_ids),
-        spy_settings.database_path,
-    )
-
+def _register_handlers(application, spy_settings) -> None:
     try:
         application.bot_data["tarot_deck"] = load_tarot_deck()
         logger.info(
@@ -178,17 +127,18 @@ async def main(mode: str = "dev", spam_mode: str = "medium", token: str = None) 
         logger.exception("Bot start: failed to load tarot deck")
         application.bot_data["tarot_deck"] = []
 
+    new_text = filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND
     for handler in _build_handlers():
         application.add_handler(handler)
 
     application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, track_spy_activity),
+        MessageHandler(new_text, track_spy_activity),
         group=-1,
     )
 
-    application.add_handler(MessageHandler(filters.Dice.ALL, delete_dice))
+    application.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.Dice.ALL, delete_dice))
     application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, parse_message)
+        MessageHandler(new_text, parse_message)
     )
     media_spam_filter = (
         filters.Document.GIF
@@ -196,13 +146,12 @@ async def main(mode: str = "dev", spam_mode: str = "medium", token: str = None) 
         | filters.ANIMATION
         | filters.Sticker.ALL
     )
-    application.add_handler(MessageHandler(media_spam_filter, spam_gif_detector))
+    application.add_handler(MessageHandler(filters.UpdateType.MESSAGE & media_spam_filter, spam_gif_detector))
 
     for handler in _build_callback_handlers():
         application.add_handler(handler)
 
     if application.job_queue is None:
-        await spy_service.close()
         raise RuntimeError("Spy Game requires python-telegram-bot JobQueue")
     application.job_queue.run_repeating(
         spy_game_tick,
@@ -221,51 +170,83 @@ async def main(mode: str = "dev", spam_mode: str = "medium", token: str = None) 
             name="spy-chase-tick",
             job_kwargs={"max_instances": 1, "coalesce": True},
         )
+    # Drain saved results even when starting with new games disabled.
+    application.job_queue.run_repeating(
+        _deliver_mission_results,
+        interval=3,
+        first=1,
+        name="spy-mission-results",
+        job_kwargs={"max_instances": 1, "coalesce": True},
+    )
 
-    logger.info("Bot is running... Press Ctrl+C to stop")
 
-    try:
+async def _stop_running(component) -> None:
+    if component.running:
+        await component.stop()
+
+
+async def main(mode: str = "dev", spam_mode: str = "medium", token: str = None) -> None:
+    """Start resources in dependency order and unwind every started component."""
+    if mode not in {"dev", "prod"}:
+        raise ValueError("Invalid mode")
+    validate_spam_mode(spam_mode)
+    if not token or not token.strip():
+        raise ValueError("Telegram token is required")
+    load_config()
+    check_media_resources(trigger_media_paths())
+    spy_settings = SpySettings.from_env(mode)
+    web_settings = SpyWebAppSettings.from_env()
+
+    application = (
+        Application.builder()
+        .token(token)
+        .read_timeout(30)
+        .connect_timeout(10)
+        .build()
+    )
+    application.bot_data.update(vars_dict, mode=mode, spam_mode=spam_mode)
+    if mode == "dev":
+        application.bot_data["self_id"] = vars_dict["self_id_dev"]
+
+    async with AsyncExitStack() as cleanup:
+        spy_service = SpyGameService(spy_settings)
+        cleanup.push_async_callback(spy_service.close)
+        cleanup.push_async_callback(close_client)
+        cleanup.push_async_callback(close_horoscope_http_client)
+        cleanup.push_async_callback(application.shutdown)
+        await spy_service.initialize()
+        application.bot_data["spy_game"] = spy_service
+        application.bot_data["spy_narrator"] = build_narrator(
+            spy_settings, spy_service.database
+        )
+        _register_handlers(application, spy_settings)
         await application.initialize()
+        cleanup.push_async_callback(_stop_running, application)
         await application.start()
-        if spy_webapp is not None:
-            await spy_webapp.start()
+        if web_settings.enabled:
+            webapp = SpyWebAppServer(spy_service, token, web_settings, bot=application.bot)
+            application.bot_data["spy_webapp"] = webapp
+            cleanup.push_async_callback(webapp.close)
+            await webapp.start()
 
-        await application.updater.start_polling(allowed_updates=Update.ALL_TYPES)
-
+        cleanup.push_async_callback(_stop_running, application.updater)
         try:
+            await application.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+            logger.info(
+                "Bot started mode=%s spy=%s webapp=%s",
+                mode, spy_settings.enabled, web_settings.enabled,
+            )
             await asyncio.Event().wait()
         except KeyboardInterrupt:
-            pass
-
-    except KeyboardInterrupt:
-        logger.info("Shutting down bot...")
-    finally:
-        if spy_webapp is not None:
-            try:
-                await spy_webapp.close()
-            except Exception:
-                logger.exception("Error while stopping Spy Game Web App")
-        try:
-            await application.updater.stop()
-            await application.stop()
-        except Exception:
-            logger.exception("Error while stopping bot")
-        try:
-            await close_horoscope_http_client()
-            await application.shutdown()
-            logger.info("Bot shutdown complete")
-        except Exception:
-            logger.exception("Error during shutdown")
-        finally:
-            if spy_service is not None:
-                await spy_service.close()
+            logger.info("Shutting down bot")
 
 
 def run_bot(mode: str = "dev", spam_mode: str = "medium", token: str = None) -> None:
-    """Wrapper that runs the async main function inside asyncio.run."""
+    """Return a nonzero exit code without logging exception data or secrets."""
     try:
         asyncio.run(main(mode, spam_mode, token))
     except KeyboardInterrupt:
         logger.info("Bot stopped by KeyboardInterrupt")
-    except Exception:
-        logger.exception("Unexpected error in run_bot")
+    except Exception as error:
+        logger.error("Bot failed to start or run (%s)", type(error).__name__)
+        raise SystemExit(1) from None

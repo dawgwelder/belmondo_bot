@@ -1,4 +1,5 @@
 """Permanent mini-game, independent of event creation and resolution."""
+import hashlib
 import re
 
 from ..slots import STAKES, rules_payload
@@ -6,14 +7,17 @@ from .base import UseCases, moscow_now
 
 
 class SlotsUseCases(UseCases):
-    async def slot_state(self, user_id, chat_id):
+    def state_from(self, connection, user_id, chat_id):
+        # A browser can match an existing pending key locally without sending IDs.
+        legacy_key = f"spy-slots:{user_id}:{chat_id}".encode()
         return {
             **rules_payload(),
-            "storage_key": f"spy-slots:{user_id}:{chat_id}",
-            "history": await self.database.read(
-                lambda c: self.repository.slots.history(c, user_id)
-            ),
+            "storage_key": "spy-slots:v2:" + hashlib.sha256(legacy_key).hexdigest(),
+            "history": self.repository.slots.history(connection, user_id),
         }
+
+    async def slot_state(self, user_id, chat_id):
+        return await self.database.read(lambda c: self.state_from(c, user_id, chat_id))
 
     async def spin_slots(
         self,

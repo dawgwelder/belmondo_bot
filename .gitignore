@@ -4,6 +4,13 @@ __pycache__
 bot.log
 *.conf
 *.session
+*.session-journal
+*.session-wal
+*.session-shm
+/messages.html
+/2_messages.html
+/var/daily-summary-preview/
+/var/ai-horoscope*.json*
 godnoscop/curr.json
 .pre-commit-config.yaml
 holidays.json

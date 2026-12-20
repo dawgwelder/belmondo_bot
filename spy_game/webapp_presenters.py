@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from math import ceil
+
+from time_utils import moscow_now
 
 from .equipment import EQUIPMENT_EXCHANGE_RULE
-from .models import DeadDropGameRun, FindMoleGameRun, InterceptGameRun
-from .service import SpyGameService
-from .settings import AGENT_TYPES, ITEM_TYPES
+from .models import DashboardSnapshot, DeadDropGameRun, FindMoleGameRun, InterceptGameRun
+from .settings import AGENT_TYPES, ITEM_TYPES, SpySettings
 from .webapp_support import RequestIdentity
 
 
@@ -28,32 +30,21 @@ def chat_options(
     return options
 
 
-async def state_payload(
-    service: SpyGameService,
+def state_payload(
+    snapshot: DashboardSnapshot,
+    settings: SpySettings,
     identity: RequestIdentity,
     chat_handle: Callable[[int], str] | None = None,
 ) -> dict:
-    user = identity.user
-    profile = await service.get_profile(
-        user_id=user.user_id,
-        username=user.username,
-        display_name=user.display_name,
-    )
-    agents = await service.get_agents(user.user_id)
-    inventory = await service.get_inventory(user.user_id)
-    achievements = await service.get_achievements(user.user_id)
-    leaderboard = await service.get_leaderboard()
-    chat_status = (
-        await service.get_chat_status(identity.chat_id)
-        if identity.chat_id is not None
-        else None
-    )
-    prestige_costs = service.settings.prestige_costs(profile.reputation)
-    agency_at_cap = profile.agency_level >= service.settings.agency_max_level
+    profile = snapshot.profile
+    inventory = snapshot.inventory
+    chat_status = snapshot.chat_status
+    prestige_costs = settings.prestige_costs(profile.reputation)
+    agency_at_cap = profile.agency_level >= settings.agency_max_level
     agency_costs = (
         ()
         if agency_at_cap
-        else service.settings.agency_requirements(profile.agency_level)
+        else settings.agency_requirements(profile.agency_level)
     )
     contact_names = {
         "handler": "Куратор",
@@ -62,18 +53,18 @@ async def state_payload(
         "counterintelligence": "Контрразведка",
     }
     return {
-        "slots": await service.slot_state(user.user_id, identity.chat_id),
-        "achievements": achievements,
+        "slots": snapshot.slots,
+        "achievements": snapshot.achievements,
         "profile": {
             "username": f"@{profile.username.lstrip('@')}"
             if profile.username
             else None,
             "reputation": profile.reputation,
             "agency_level": profile.agency_level,
-            "agency_max_level": service.settings.agency_max_level,
+            "agency_max_level": settings.agency_max_level,
             "total_agents": profile.total_agents,
         },
-        "reserved_agents": await service.reserved_mission_agents(user.user_id),
+        "reserved_agents": snapshot.reserved_agents,
         "agents": [
             {
                 "id": holding.agent_type,
@@ -82,7 +73,7 @@ async def state_payload(
                 "tier": AGENT_TYPES[holding.agent_type].tier,
                 "amount": holding.amount,
             }
-            for holding in agents
+            for holding in snapshot.agents
             if holding.agent_type in AGENT_TYPES
         ],
         "inventory": {
@@ -125,7 +116,7 @@ async def state_payload(
                 "reputation": entry.reputation,
                 "agency_level": entry.agency_level,
             }
-            for entry in leaderboard
+            for entry in snapshot.leaderboard
         ],
         "prestige": {
             "expected_reputation": profile.reputation,
@@ -137,15 +128,14 @@ async def state_payload(
             "required_reputation": (
                 0
                 if agency_at_cap
-                else service.settings.agency_reputation_requirement(
+                else settings.agency_reputation_requirement(
                     profile.agency_level
                 )
             ),
             "costs": agent_costs(agency_costs),
             "rare_bonus_percent": min(
-                profile.agency_level * service.settings.agency_rare_bonus_percent,
-                service.settings.agency_max_level
-                * service.settings.agency_rare_bonus_percent,
+                profile.agency_level * settings.agency_rare_bonus_percent,
+                settings.agency_max_level * settings.agency_rare_bonus_percent,
             ),
         },
         "contacts": [
@@ -158,7 +148,7 @@ async def state_payload(
                 "item_costs": item_costs(recipe.item_costs),
                 "reward": contact_reward(recipe),
             }
-            for recipe in service.settings.permanent_contact_recipes
+            for recipe in settings.permanent_contact_recipes
         ],
         "context": {
             "chat_bound": identity.chat_id is not None,
@@ -234,6 +224,14 @@ def contact_reward(recipe) -> dict:
     }
 
 
+def _game_deadline(result) -> dict:
+    expires = result.expires_at
+    return {
+        "expires_at": expires.isoformat() if expires else None,
+        "remaining_ms": max(0, ceil((expires - moscow_now()).total_seconds() * 1000)) if expires else 0,
+    }
+
+
 def intercept_game_payload(result: InterceptGameRun) -> dict:
     reward = None
     if result.reward is not None and result.reward.reward_id in ITEM_TYPES:
@@ -249,7 +247,7 @@ def intercept_game_payload(result: InterceptGameRun) -> dict:
         "status": result.status.value,
         "prompt": result.prompt,
         "targets": list(result.targets),
-        "expires_at": result.expires_at.isoformat() if result.expires_at else None,
+        **_game_deadline(result),
         "success_score": result.success_score,
         "score": result.score,
         "reward": reward,
@@ -303,7 +301,7 @@ def dead_drop_game_payload(result: DeadDropGameRun) -> dict:
             }
             for attempt in result.attempts
         ],
-        "expires_at": result.expires_at.isoformat() if result.expires_at else None,
+        **_game_deadline(result),
         "reward": reward,
     }
 
@@ -350,7 +348,7 @@ def find_mole_game_payload(result: FindMoleGameRun) -> dict:
             for suspect in result.suspects
         ],
         "revision": result.revision,
-        "expires_at": result.expires_at.isoformat() if result.expires_at else None,
+        **_game_deadline(result),
         "rewards": rewards,
     }
 

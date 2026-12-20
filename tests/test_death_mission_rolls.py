@@ -8,7 +8,9 @@ import pytest
 from spy_game import death_mission as engine
 from spy_game.service import SpyGameService
 from test_death_mission import NOW, begin, mutate
-from test_death_mission_v4 import service  # noqa: F401 -- shared temporary SQLite fixture
+import test_death_mission_v4
+
+service = test_death_mission_v4.service
 
 
 @pytest.mark.parametrize(

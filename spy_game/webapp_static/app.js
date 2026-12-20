@@ -47,6 +47,7 @@
     stale: "Досье изменилось. Данные обновлены.",
     max_level: "Достигнут максимальный уровень службы.",
     disabled: "Операция сейчас недоступна в этом чате.",
+    wrong_chat: "Этот обмен относится к другому чату.",
     invalid_recipe: "Этот контакт не проводит такую сделку."
   };
 
@@ -61,14 +62,19 @@
     notice.classList.add("hidden");
   }
 
+  function selectedChat() {
+    return state?.context.chats?.find((chat) => chat.selected)?.handle;
+  }
+
   async function api(path, options = {}) {
+    const chat = options.method === "POST" ? selectedChat() : storedChat();
     const response = await fetch(`api/${path}`, {
       ...options,
       cache: "no-store",
       headers: {
         "Content-Type": "application/json",
         "X-Telegram-Init-Data": initData,
-        ...(storedChat() ? { "X-Spy-Chat": storedChat() } : {}),
+        ...(chat ? { "X-Spy-Chat": chat } : {}),
         ...(options.headers || {})
       }
     });
@@ -147,13 +153,21 @@
   }
 
   $("chat-switcher").addEventListener("change", async (event) => {
-    if (mutationInFlight) return;
+    if (mutationInFlight) {
+      event.target.value = selectedChat();
+      return;
+    }
+    mutationInFlight = true;
     rememberChat(event.target.value);
     hideNotice();
     try {
       await reload();
     } catch (error) {
+      rememberChat(selectedChat());
+      event.target.value = selectedChat();
       showNotice(error.message, true);
+    } finally {
+      mutationInFlight = false;
     }
   });
 
@@ -202,7 +216,7 @@
     (state.reserved_agents || []).forEach((agent) =>
       target.append(row(agent.emoji, agent.name, "На Смертельной операции", `×${agent.amount}`)));
     if (!state.agents.length) {
-      empty(target, "Доступных агентов нет. Следите за событиями в групповом чате.");
+      target.append(element("div", "empty", "Доступных агентов нет. Следите за событиями в групповом чате."));
       return;
     }
     [...state.agents]
@@ -226,7 +240,9 @@
       let side = `×${item.amount}`;
       if (item.category === "equipment") {
         side = active
-          ? actionButton(`Снять · ${active.slot}`, () => mutate("equipment/unequip", { slot: active.slot }, "Предмет снят."))
+          ? actionButton(`Снять · ${active.slot}`, () => mutate("equipment/unequip", {
+              slot: active.slot, expected_item_type: item.id,
+            }, "Предмет снят."))
           : actionButton("Надеть", () => mutate("equipment/equip", { item_type: item.id }, "Предмет экипирован."));
         side.disabled = !state.context.can_mutate;
       }
@@ -274,28 +290,38 @@
       empty(target, "Постоянные контакты пока недоступны.");
       return;
     }
+    const chat = selectedChat();
+    const key = `spy-contact:${chat}`;
+    let pending;
+    try {
+      pending = chat && JSON.parse(window.localStorage.getItem(key) || "null");
+    } catch (_) {
+      empty(target, "Для безопасного повтора обмена нужен доступ к хранилищу приложения.");
+      return;
+    }
+    if (pending) target.append(element("div", "empty", "Ответ на обмен не получен. Повторите тот же запрос без повторного списания."));
     state.contacts.forEach((contact) => {
-      const button = actionButton("Обменять", () => {
-        const costs = [...contact.agent_costs, ...contact.item_costs]
-          .map((cost) => `${cost.emoji} ${cost.name} ×${cost.amount}`)
-          .join(", ");
-        confirmAction(
-          `Провести обмен? Будет списано: ${costs}.`,
-          () => mutate(
-            "contacts/exchange",
-            { recipe_id: contact.id, operation_id: operationId() },
-            (result) => `Получено: ${rewardText(result.reward)}.`
-          )
-        );
-      });
-      button.disabled = !state.context.can_mutate;
+      const retry = pending?.recipe_id === contact.id;
       const costs = [...contact.agent_costs, ...contact.item_costs]
-        .map((cost) => `${cost.emoji} ${cost.name} ×${cost.amount}`)
-        .join(" · ");
+        .map((cost) => `${cost.emoji} ${cost.name} ×${cost.amount}`);
+      const exchange = () => {
+        if (!chat || chat !== selectedChat()) return;
+        return mutate(
+          "contacts/exchange",
+          pending || { recipe_id: contact.id, operation_id: operationId() },
+          (result) => `Получено: ${rewardText(result.reward)}.`,
+          key
+        );
+      };
+      const button = actionButton(retry ? "Повторить запрос" : "Обменять", () => {
+        if (retry) return exchange();
+        confirmAction(`Провести обмен? Будет списано: ${costs.join(", ")}.`, exchange);
+      });
+      button.disabled = !state.context.can_mutate || !chat || (!!pending && !retry);
       target.append(row(
         contact.reward.emoji,
         contact.name,
-        `${contact.npc_name}\nСтоимость: ${costs}\nРезультат: ${rewardText(contact.reward)}`,
+        `${contact.npc_name}\nСтоимость: ${costs.join(" · ")}\nРезультат: ${rewardText(contact.reward)}`,
         button,
         "contact-row"
       ));
@@ -339,30 +365,55 @@
   }
 
   async function reload() {
-    state = await api("state");
+    const next = await api("state");
+    if (next.slots) await slots?.restore(next.slots.storage_key);
+    state = next;
     render();
   }
 
-  async function mutate(path, payload, successMessage) {
+  async function mutate(path, payload, successMessage, pendingKey = null) {
     if (mutationInFlight) return;
     mutationInFlight = true;
     hideNotice();
     try {
-      const result = await api(path, { method: "POST", body: JSON.stringify(payload) });
-      if (!result.ok) {
-        showNotice(statusMessages[result.status] || "Центр отклонил операцию.", true);
-      } else {
-        tg?.HapticFeedback?.notificationOccurred("success");
-        showNotice(
-          typeof successMessage === "function"
-            ? successMessage(result)
-            : successMessage
-        );
+      const body = JSON.stringify(payload);
+      if (pendingKey) {
+        try {
+          const saved = window.localStorage.getItem(pendingKey);
+          if (saved && saved !== body) return renderContacts();
+          window.localStorage.setItem(pendingKey, body);
+        } catch (_) {
+          showNotice("Не удалось сохранить обмен. Проверьте доступ к хранилищу приложения.", true);
+          return;
+        }
       }
-      await reload();
-    } catch (error) {
-      tg?.HapticFeedback?.notificationOccurred("error");
-      showNotice(error.message, true);
+      let result;
+      try {
+        const signal = pendingKey ? window.AbortSignal?.timeout?.(15000) : undefined;
+        result = await api(path, { method: "POST", body, signal });
+        if (typeof result?.ok !== "boolean") throw new Error("Центр не подтвердил результат операции.");
+      } catch (error) {
+        tg?.HapticFeedback?.notificationOccurred("error");
+        if (pendingKey) renderContacts();
+        showNotice(error.message, true);
+        return;
+      }
+      if (pendingKey) {
+        try {
+          if (window.localStorage.getItem(pendingKey) === body) window.localStorage.removeItem(pendingKey);
+        } catch (_) { /* A replay is safe. */ }
+        renderContacts();
+      }
+      const message = result.ok
+        ? (typeof successMessage === "function" ? successMessage(result) : successMessage)
+        : statusMessages[result.status] || "Центр отклонил операцию.";
+      tg?.HapticFeedback?.notificationOccurred(result.ok ? "success" : "error");
+      try {
+        await reload();
+        showNotice(message, !result.ok);
+      } catch (_) {
+        showNotice(`${message} Не удалось обновить досье. Откройте его заново.`, true);
+      }
     } finally {
       mutationInFlight = false;
     }

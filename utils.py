@@ -1,54 +1,9 @@
-import asyncio
 import random
 import re
 import string
-import threading
 from datetime import timedelta
-from time import sleep
 
 from quotes import quotes
-
-
-def sleep_choice(choices):
-    sleep(random.choice(choices))
-
-
-def sleep_choice_async(choices):
-    """Асинхронная версия sleep_choice, которая не блокирует основной поток"""
-    def delayed_action():
-        sleep(random.choice(choices))
-
-    thread = threading.Thread(target=delayed_action)
-    thread.daemon = True
-    thread.start()
-
-
-async def sleep_choice_asyncio(choices, bot=None, chat_id=None, message_id=None, logger=None):
-    """
-    Асинхронная версия sleep_choice с автоматическим удалением сообщения
-    
-    Args:
-        choices: список/кортеж значений для случайного выбора задержки
-        bot: объект бота для удаления сообщения
-        chat_id: ID чата
-        message_id: ID сообщения для удаления
-        logger: объект логгера для записи
-    """
-    delay = random.choice(choices)
-    
-    if bot and chat_id and message_id:
-        # Если переданы параметры для удаления, ждем и удаляем
-        await asyncio.sleep(delay)
-        try:
-            await bot.delete_message(chat_id, message_id)
-            if logger:
-                logger.info(f"Сообщение удалено после задержки {delay} секунд")
-        except Exception:
-            if logger:
-                logger.exception("Ошибка при удалении сообщения")
-    else:
-        # Если параметры не переданы, просто ждем
-        await asyncio.sleep(delay)
 
 
 def quote_choice() -> str:
@@ -70,26 +25,20 @@ def check_is_in(msg: str, sentences: list, exact: bool = False) -> bool:
     return False
 
 
-def check_admin(uid: int, admins_list) -> bool:
-    return uid in admins_list
+def validate_spam_mode(spam_mode: str) -> None:
+    if spam_mode not in ("chaos", "soft", "medium", "rare"):
+        raise ValueError("spam_mode must be chaos, soft, medium or rare")
 
 
-def check_id(uid: int, update_uid: int) -> bool:
-    return uid == update_uid
-
-
-def answer_probability(
-    spam_mode: str,
-) -> float:
+def answer_probability(spam_mode: str) -> bool:
+    validate_spam_mode(spam_mode)
     if spam_mode == "chaos":
         return random.random() > 0
-    elif spam_mode == "soft":
+    if spam_mode == "soft":
         return random.random() > 0.5
-    elif spam_mode == "medium":
+    if spam_mode == "medium":
         return random.random() >= 0.75
-    elif spam_mode == "rare":
-        return random.random() >= 0.95
-    return 0.75
+    return random.random() >= 0.95
 
 
 def td_convert(td):
@@ -130,15 +79,17 @@ def td_convert(td):
     return f"{dummy_converter(days, 'день', 'дня', 'дней')} {dummy_converter(hours, 'час', 'часа', 'часов')} {minutes_convert(minutes)} {dummy_converter(seconds, 'секунда', 'секунды', 'секунд')} {dummy_converter(microseconds, 'микросекунда', 'микросекунды', 'микросекунд')}".rstrip()
 
 
-def roll_custom_dice(text):
-    regex_find = re.findall(r"кубик \d+", text)
-    if regex_find:
-        number = int(regex_find[0].split()[-1])
-        if 1 < number:
-            if number == 6:
-                return "default"
-            else:
-                chosen_number = random.choice(range(1, number + 1))
-                sentence = f"Я кинул {number}-гранный кубик.\nВыпало {chosen_number}"
-                return sentence
-    return None
+MAX_DICE_SIDES = 1_000_000
+
+
+def roll_custom_dice(text: str) -> str | None:
+    match = re.search(r"\bкубик\s+([0-9]+)\b(?![.,]\d)", text, re.IGNORECASE)
+    if not match:
+        return None
+    digits = match[1].lstrip("0") or "0"
+    sides = int(digits) if len(digits) <= len(str(MAX_DICE_SIDES)) else None
+    if sides is None or not 2 <= sides <= MAX_DICE_SIDES:
+        return f"Укажите число граней от 2 до {MAX_DICE_SIDES}."
+    if sides == 6:
+        return "default"
+    return f"Я кинул {sides}-гранный кубик.\nВыпало {random.randint(1, sides)}"

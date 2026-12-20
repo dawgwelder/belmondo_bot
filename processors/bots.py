@@ -1,10 +1,12 @@
 """Process messages produced by other bots."""
 
+import random
+
 from telegram import Update
 from telegram.ext import ContextTypes
 
 import const
-import utils
+from telegram_utils import schedule_delete
 from config import logger
 
 
@@ -22,14 +24,7 @@ async def process_bot_messages(
         const.SELF_ID,
         const.PREDSKAZ_ID,
     ]:
-        await utils.sleep_choice_asyncio(
-            const.DELAY_CHOICES,
-            context.bot,
-            update.effective_chat.id,
-            update.message.message_id,
-            logger,
-        )
-        logger.info(f"delete_message from shit bot: {update.message.text}")
+        schedule_delete(context, update.message, random.choice(const.DELAY_CHOICES))
 
     elif godnoscop_bot:
         await context.bot.send_message(
@@ -39,4 +34,4 @@ async def process_bot_messages(
         await context.bot.delete_message(
             update.effective_chat.id, update.message.message_id
         )
-        logger.info(f"edited_message from godnoscop bot: {update.message.text}")
+        logger.info("Reposted Godnoscop message")

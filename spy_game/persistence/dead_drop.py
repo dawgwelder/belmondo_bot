@@ -12,7 +12,6 @@ from ..models import (
     DeadDropGuess,
     DeadDropResult,
     DropReward,
-    Reward,
 )
 from .economy import EconomyRepository
 from .lifecycle import LifecycleRepository
@@ -84,22 +83,7 @@ class DeadDropRepository(RepositoryComponent):
         reward = self.economy.equipment.modify_drop(
             connection, user_id, "dead_drop", reward, f"dead_drop:{event_id}", now_value
         )
-        if reward.reward_type == "item":
-            connection.execute(
-                """
-                INSERT INTO user_items(user_id, item_type, amount)
-                VALUES (?, ?, ?)
-                ON CONFLICT(user_id, item_type) DO UPDATE SET
-                    amount = amount + excluded.amount
-                """,
-                (user_id, reward.reward_id, reward.amount),
-            )
-        elif reward.reward_type == "agent":
-            self.economy.add_reward(
-                connection,
-                user_id,
-                Reward(reward.reward_id, reward.amount),
-            )
+        self.economy.add_drop_reward(connection, user_id, reward)
         connection.execute(
             """
             INSERT INTO event_history(
@@ -399,6 +383,7 @@ class DeadDropRepository(RepositoryComponent):
             )
         return DeadDropGameRun(
             result_status,
+            newly_won=result_status is DeadDropGameStatus.WON,
             run_id=row["id"],
             event_id=row["event_id"],
             chat_id=row["chat_id"],

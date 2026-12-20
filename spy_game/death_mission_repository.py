@@ -36,6 +36,7 @@ def dump(value):
 class DeathMissionRun:
     payload: dict
     launch_token: str | None = None
+    run_id: str | None = None
 
     @property
     def status(self):
@@ -57,6 +58,15 @@ class DeathMissionRepository:
 
     def stake(self, connection, user_id):
         return {a.agent_type: a.amount for a in self.economy.get_agents(connection, user_id)}
+
+    def reserved_agents(self, connection, user_id):
+        rows = connection.execute(
+            "SELECT s.agent_type, SUM(s.amount) FROM death_mission_stakes s "
+            "JOIN death_mission_runs r ON r.id=s.run_id "
+            "WHERE r.user_id=? AND r.status='in_run' GROUP BY s.agent_type",
+            (user_id,),
+        )
+        return self.bundle(dict(rows))
 
     def available(self, connection, row):
         settings = self.economy.settings
@@ -131,7 +141,7 @@ class DeathMissionRepository:
         }
         if error:
             payload["error"] = error
-        return DeathMissionRun(payload)
+        return DeathMissionRun(payload, run_id=row["id"])
 
     @staticmethod
     def bundle(holdings):
@@ -157,12 +167,17 @@ class DeathMissionRepository:
         display_name,
         token_hash,
         now,
+        text_event_id=None,
     ):
         event = connection.execute(
             "SELECT * FROM game_events WHERE chat_id = ? AND message_id = ?",
             (chat_id, message_id),
         ).fetchone()
-        if not event or event["event_type"] != "death_operation":
+        if (
+            not event
+            or event["event_type"] != "death_operation"
+            or (text_event_id is not None and text_event_id != event["id"])
+        ):
             return self.view(connection, None)
         if not self.available(connection, event):
             return DeathMissionRun({"game_type": "death_operation", "status": "disabled"})
@@ -172,10 +187,11 @@ class DeathMissionRepository:
         ).fetchone()
         if existing:
             row = self.refresh(connection, self.row(connection, run_id=existing["id"]), now)
-            connection.execute(
-                "UPDATE death_mission_runs SET token_hash = ? WHERE id = ?",
-                (token_hash, row["id"]),
-            )
+            if token_hash is not None:
+                connection.execute(
+                    "UPDATE death_mission_runs SET token_hash = ? WHERE id = ?",
+                    (token_hash, row["id"]),
+                )
             return self.view(connection, row)
         if (
             event["status"] != "active"
@@ -211,7 +227,8 @@ class DeathMissionRepository:
                 run_id,
                 event["id"],
                 user_id,
-                token_hash,
+                # Text-only runs have no launch token until the first HTML5 launch.
+                token_hash or secrets.token_hex(32),
                 dump(self.stake(connection, user_id)),
                 dump(rules),
                 event["expires_at"],
@@ -269,7 +286,7 @@ class DeathMissionRepository:
         if previous:
             if previous["request_hash"] != request_hash:
                 return self.view(connection, row, "IDEMPOTENCY_CONFLICT")
-            return DeathMissionRun(json.loads(previous["response_json"]))
+            return DeathMissionRun(json.loads(previous["response_json"]), run_id=row["id"])
         row = self.refresh(connection, row, now)
         error = None
         if row["status"] in TERMINAL:
@@ -529,7 +546,8 @@ class DeathMissionRepository:
             "SELECT r.id, r.user_id, e.chat_id, e.message_id, u.username "
             "FROM death_mission_outbox o JOIN death_mission_runs r ON r.id=o.run_id "
             "JOIN game_events e ON e.id=r.event_id JOIN users u ON u.user_id=r.user_id "
-            "WHERE o.delivered_at IS NULL AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ?) "
+            "WHERE o.delivered_at IS NULL AND o.unavailable_at IS NULL "
+            "AND e.message_id IS NOT NULL AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ?) "
             "ORDER BY o.attempts, o.run_id LIMIT 20",
             (iso(now),),
         ).fetchall()

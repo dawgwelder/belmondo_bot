@@ -34,7 +34,7 @@ def test_chase_deadline_is_displayed_in_moscow_without_shifting_the_instant():
 
 async def chase(service):
     event = (await service.manual_spawn(CHAT_ID, event_type="chase", now=NOW)).event
-    await service.attach_message(event.event_id, 42)
+    await service.attach_message(event.event_id, 42, now=NOW)
     return event.event_id
 
 

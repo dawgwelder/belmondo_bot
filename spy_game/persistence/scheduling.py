@@ -8,12 +8,12 @@ from datetime import datetime, timedelta
 from ..models import (
     AdminResult,
     DirectorState,
-    ExpiredEvent,
     PreparedTick,
     SpawnEvent,
     MoleCaseTemplate,
 )
 from ..director import DirectorDecision
+from . import delivery
 from .lifecycle import LifecycleRepository
 from .base import RepositoryComponent, RepositoryContext, _iso, _datetime
 
@@ -70,26 +70,7 @@ class SchedulingRepository(RepositoryComponent):
             now_value,
         )
 
-        expired_rows = connection.execute(
-            """
-            SELECT id, chat_id, event_type, message_id
-            FROM game_events
-            WHERE status = 'active' AND expires_at <= ?
-            """,
-            (now_value,),
-        ).fetchall()
-        expired: list[ExpiredEvent] = []
-        for row in expired_rows:
-            result_managed = self.lifecycle.expire_row(connection, row, now_value)
-            expired.append(
-                ExpiredEvent(
-                    row["id"],
-                    row["chat_id"],
-                    row["message_id"],
-                    row["event_type"],
-                    result_managed,
-                )
-            )
+        self.lifecycle.expire_due(connection, now_value)
 
         due: list[DirectorState] = []
         if allowed_chat_ids:
@@ -153,7 +134,11 @@ class SchedulingRepository(RepositoryComponent):
                     )
                 )
 
-        return PreparedTick(tuple(due), tuple(expired))
+        return PreparedTick(
+            tuple(due),
+            delivery.pending_closures(connection, now_value),
+            delivery.pending_publications(connection, now_value, allowed_chat_ids),
+        )
 
     def spawn_due(
         self,
@@ -251,6 +236,7 @@ class SchedulingRepository(RepositoryComponent):
             FROM chat_state
             WHERE enabled = 1
               AND chat_id IN ({placeholders})
+              AND (publication_retry_at IS NULL OR publication_retry_at <= ?)
               AND NOT EXISTS (
                   SELECT 1 FROM game_events
                   WHERE game_events.chat_id = chat_state.chat_id
@@ -259,7 +245,7 @@ class SchedulingRepository(RepositoryComponent):
               )
             ORDER BY chat_id
             """,
-            (*sorted(allowed_chat_ids), now_value),
+            (*sorted(allowed_chat_ids), now_value, now_value),
         ).fetchall()
         reasons: dict[int, str] = {}
         for row in rows:
@@ -491,19 +477,11 @@ class SchedulingRepository(RepositoryComponent):
             )
         connection.execute(
             """
-            UPDATE chat_state
-            SET activity_score = activity_score * ?,
-                last_event_at = ?, next_event_at = NULL, updated_at = ?
-            WHERE chat_id = ?
+            UPDATE chat_state SET next_event_at = NULL, updated_at = ? WHERE chat_id = ?
             """,
-            (
-                self.settings.activity_after_spawn_ratio,
-                _iso(now),
-                _iso(now),
-                chat_id,
-            ),
+            (_iso(now), chat_id),
         )
-        return SpawnEvent(
+        event = SpawnEvent(
             event_id=event_id,
             chat_id=chat_id,
             event_type=event_type,
@@ -515,3 +493,5 @@ class SchedulingRepository(RepositoryComponent):
             lore_context=lore_context,
             trigger_reason=trigger_reason,
         )
+        delivery.enqueue(connection, event, now)
+        return event

@@ -98,10 +98,19 @@ window.startDeathMission = (initial, api) => {
   }
 
   function locked() {
-    return model.busy || Boolean(model.pending) || Boolean(model.reveal);
+    return model.state.status === "not_found" || model.busy || Boolean(model.pending) || Boolean(model.reveal);
   }
 
   // ---- transport -------------------------------------------------------
+
+  function expireSession() {
+    window.clearInterval(timer);
+    model.pending = null;
+    model.busy = false;
+    model.state = { status: "not_found" };
+    document.getElementById("timer").textContent = "—";
+    render();
+  }
 
   async function send(action, choice = {}) {
     if (locked()) return;
@@ -128,14 +137,18 @@ window.startDeathMission = (initial, api) => {
       try {
         const latest = await api("state");
         if (latest.revision >= model.state.revision) model.state = latest;
-      } catch (_) { /* Saved response remains usable. */ }
+      } catch (error) {
+        if (error?.status === 401) return expireSession();
+        // A temporary read error still leaves the saved response usable.
+      }
       model.notice = result.error ? (ERRORS[result.error] || "Состояние изменилось. Проверьте экран.") : null;
       // Reveal only this accepted move, never an obsolete replay or a poll.
       if (!result.error && result.revision > before.revision && model.state.revision === result.revision) {
         const check = checkForMove(before, result, request);
         if (check) startReveal(check, before);
       }
-    } catch (_) {
+    } catch (error) {
+      if (error?.status === 401) return expireSession();
       model.offline = true;
       model.notice = "Ответ не получен. Повторите тот же запрос, чтобы узнать результат.";
     }
@@ -383,7 +396,7 @@ window.startDeathMission = (initial, api) => {
     }
     const kind = ["preview", "armed", "in_run"].includes(state.status) ? state.status : null;
     if (!kind) {
-      root.replaceChildren(el("p", "death-copy", "Операция недоступна. Откройте её из Telegram."));
+      root.replaceChildren(el("p", "death-copy", "Сессия недоступна. Откройте операцию заново из Telegram."));
       screen = null;
       return;
     }
@@ -991,6 +1004,9 @@ window.startDeathMission = (initial, api) => {
           render();
         }
       }
-    } catch (_) { /* Retry on the next tick; never settle in the browser. */ }
+    } catch (error) {
+      if (error?.status === 401 && !locked() && !model.holding) expireSession();
+      // Other errors are retried on the next tick.
+    }
   }, 2000);
 };

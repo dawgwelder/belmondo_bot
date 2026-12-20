@@ -22,7 +22,6 @@ from .models import (
 from .service import SpyGameService
 from .settings import ITEM_TYPES
 from .death_mission_repository import DeathMissionRun
-from .death_mission_ui import publish_pending
 from .webapp_auth import (
     LaunchContextSigner,
     WebAppAuthError,
@@ -293,6 +292,10 @@ class SpyWebAppServer:
                     "операции станут доступны."
                 )
             )
+        selected = request.headers.get("X-Spy-Chat")
+        if require_chat and selected and selected != chat_handle(self.bot_token, user.user_id, chat_id):
+            # A stale saved selection may fall back on a GET, never on a purchase.
+            raise web.HTTPConflict(text="Чат больше недоступен. Обновите досье.")
         return RequestIdentity(user, chat_id, chats)
 
     def _select_chat(
@@ -338,9 +341,16 @@ class SpyWebAppServer:
 
     async def state(self, request: web.Request) -> web.Response:
         identity = await self._authenticate(request, require_chat=False)
+        snapshot = await self.service.dashboard_snapshot(
+            user_id=identity.user.user_id,
+            username=identity.user.username,
+            display_name=identity.user.display_name,
+            chat_id=identity.chat_id,
+        )
         return self._json_response(
-            await presenters.state_payload(
-                self.service,
+            presenters.state_payload(
+                snapshot,
+                self.service.settings,
                 identity,
                 lambda chat_id: chat_handle(
                     self.bot_token, identity.user.user_id, chat_id
@@ -397,10 +407,16 @@ class SpyWebAppServer:
         slot = payload.get("slot")
         if type(slot) is not int or slot < 1:
             raise web.HTTPBadRequest(text="Некорректный слот")
+        if "expected_item_type" not in payload:
+            return self._json_response({"ok": False, "status": EquipmentStatus.STALE.value})
+        expected = payload["expected_item_type"]
+        if not isinstance(expected, str) or expected not in ITEM_TYPES:
+            raise web.HTTPBadRequest(text="Неизвестный предмет")
         result = await self.service.unequip_item(
             chat_id=identity.chat_id,
             user_id=identity.user.user_id,
             slot=slot,
+            expected_item_type=expected,
         )
         return self._json_response(
             {
@@ -568,8 +584,6 @@ class SpyWebAppServer:
             )
         except (TypeError, ValueError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
-        if self.bot is not None:
-            await publish_pending(self.service, self.bot)
         return self._json_response(presenters.death_payload(result))
 
     async def death_practice(self, request: web.Request) -> web.Response:
@@ -600,7 +614,7 @@ class SpyWebAppServer:
             )
         except ValueError as error:
             raise web.HTTPBadRequest(text=str(error)) from error
-        if result.status is InterceptGameStatus.WON and self.bot is not None:
+        if result.newly_won and self.bot is not None:
             await notifications.announce_intercept_win(self.bot, result)
         return self._json_response(presenters.intercept_game_payload(result))
 
@@ -622,7 +636,7 @@ class SpyWebAppServer:
             )
         except ValueError as error:
             raise web.HTTPBadRequest(text=str(error)) from error
-        if result.status is DeadDropGameStatus.WON and self.bot is not None:
+        if result.newly_won and self.bot is not None:
             await notifications.announce_dead_drop_win(self.bot, result)
         return self._json_response(presenters.dead_drop_game_payload(result))
 

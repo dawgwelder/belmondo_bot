@@ -9,17 +9,20 @@ from collections import deque
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from functools import wraps
+from pathlib import Path
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 import const
-from config import client, logger, tz
+from config import get_client, logger, tz
+from daily_horoscope import DailyHoroscope
+from time_utils import moscow_now
 from guards import ensure_master_in_chat_for_ai, pause
 from horoscope import build_ai_horoscope_user_message, generate_tarot_prompt
 from state import ensure_chat_state
-from telegram_utils import parse_stream, send_long_message, send_rich_message
+from telegram_utils import TelegramAPIError, parse_stream, send_long_message, send_rich_message
 
 
 _WEEKDAYS_RU = (
@@ -34,6 +37,18 @@ _WEEKDAYS_RU = (
 
 
 _AI_TIMEOUT_SECONDS = 120
+
+
+async def _generate_text(messages: list[dict]) -> str:
+    stream = await get_client().chat.completions.create(
+        model="deepseek-v4-flash",
+        reasoning_effort="high",
+        extra_body={"thinking": {"type": "enabled"}},
+        messages=messages,
+        stream=True,
+    )
+    async with stream:
+        return await parse_stream(stream)
 
 
 def _background_ai(handler):
@@ -85,6 +100,8 @@ async def process_ai_response(
     if not (
         update.message is not None
         and update.message.reply_to_message is not None
+        and update.message.from_user is not None
+        and update.message.reply_to_message.from_user is not None
         and update.message.reply_to_message.from_user.id
         == context.bot_data["self_id"]
         and update.message.from_user.id not in const.excluded_uids
@@ -100,53 +117,34 @@ async def _process_ai_response(update, context) -> None:
         return
 
     chat_data = ensure_chat_state(context)
-    lock = chat_data["ai_lock"]
-
-    if lock.locked():
-        logger.info(
-            "process_ai_response: concurrent request ignored chat_id=%s",
-            update.effective_chat.id,
+    chat_deque = chat_data["chat_deque"]
+    current = {"role": "user", "content": update.message.text}
+    try:
+        text = await _generate_text([
+            {"role": "system", "content": const.professional_prompt},
+            *list(chat_deque)[-99:],
+            current,
+        ])
+        if not text.strip():
+            raise ValueError("Empty model response")
+        await send_long_message(
+            bot=context.bot,
+            chat_id=update.effective_chat.id,
+            text=text,
+            parse_mode="markdown",
+            reply_to_message_id=update.message.message_id,
         )
-        return
+        chat_deque.extend((current, {"role": "assistant", "content": text}))
+        logger.info("AI response sent length=%s", len(text))
 
-    async with lock:
-        content = update.message.text
-
-        chat_deque = chat_data["chat_deque"]
-        chat_deque.append({"role": "user", "content": content})
-
-        try:
-            stream = await client.chat.completions.create(
-                model="deepseek-v4-flash",
-                reasoning_effort="high",
-                extra_body={"thinking": {"type": "enabled"}},
-                messages=[
-                    {"role": "system", "content": const.professional_prompt},
-                    *chat_deque,
-                ],
-                stream=True,
-            )
-            text = await parse_stream(stream)
-
-            chat_deque.append({"role": "assistant", "content": text})
-
-            await send_long_message(
-                bot=context.bot,
-                chat_id=update.effective_chat.id,
-                text=text,
-                parse_mode="markdown",
-                reply_to_message_id=update.message.message_id,
-            )
-            logger.info(f"chatGPT: generated text sent text:{text}")
-
-        except Exception:
-            logger.exception("process_ai_response: AI generation failed")
-            await context.bot.send_message(
-                chat_id=update.effective_chat.id,
-                reply_to_message_id=update.message.message_id,
-                text="Извините, произошла ошибка при генерации ответа.",
-                parse_mode="markdown",
-            )
+    except Exception:
+        logger.warning("process_ai_response: AI generation failed")
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            reply_to_message_id=update.message.message_id,
+            text="Извините, произошла ошибка при генерации ответа.",
+            parse_mode="markdown",
+        )
 
 
 _PLACEHOLDER_ANIMATION_INTERVAL = 2.8
@@ -198,14 +196,17 @@ async def _send_placeholder(
             parse_mode="markdown",
         )
     except Exception:
-        logger.exception("%s: failed to send placeholder", log_prefix)
+        logger.warning("%s: failed to send placeholder", log_prefix)
 
     try:
         await context.bot.send_chat_action(
             chat_id=update.effective_chat.id, action=ChatAction.TYPING
         )
+    except asyncio.CancelledError:
+        await _delete_placeholder(placeholder, log_prefix)
+        raise
     except Exception:
-        logger.exception("%s: failed to send chat action", log_prefix)
+        logger.warning("%s: failed to send chat action", log_prefix)
 
     return placeholder
 
@@ -282,13 +283,25 @@ async def _animated_placeholder(
         )
     )
     try:
-        yield placeholder
-    finally:
-        stop.set()
-        task.cancel()
-        result, = await asyncio.gather(task, return_exceptions=True)
-        if isinstance(result, Exception):
-            logger.error("%s: placeholder animation task failed: %s", log_prefix, result)
+        try:
+            yield placeholder
+        finally:
+            stop.set()
+            task.cancel()
+            result, = await asyncio.gather(task, return_exceptions=True)
+            if isinstance(result, Exception):
+                logger.warning("%s: placeholder animation failed", log_prefix)
+    except asyncio.CancelledError:
+        await _delete_placeholder(placeholder, log_prefix)
+        raise
+
+
+async def _delete_placeholder(placeholder, log_prefix):
+    if placeholder is not None:
+        try:
+            await asyncio.wait_for(placeholder.delete(), timeout=5)
+        except Exception:
+            logger.warning("%s: failed to delete placeholder", log_prefix)
 
 
 async def _fail_placeholder(
@@ -305,43 +318,12 @@ async def _fail_placeholder(
             await placeholder.edit_text(text=text, parse_mode="markdown")
             return
         except Exception:
-            logger.exception("%s: failed to edit error placeholder", log_prefix)
+            logger.warning("%s: failed to edit error placeholder", log_prefix)
 
     await context.bot.send_message(
         chat_id=chat_id,
         text=text,
         parse_mode="markdown",
-    )
-
-
-async def _finalize_placeholder(
-    context: ContextTypes.DEFAULT_TYPE,
-    placeholder,
-    text: str,
-    *,
-    parse_mode: str = "markdown",
-    log_prefix: str = "ai",
-) -> None:
-    """Edit the placeholder in place, or delete and send a single message."""
-    from config import TELEGRAM_MAX_MESSAGE_LENGTH
-
-    if placeholder is not None and len(text) <= TELEGRAM_MAX_MESSAGE_LENGTH:
-        try:
-            await placeholder.edit_text(text=text, parse_mode=parse_mode)
-            return
-        except Exception:
-            logger.exception("%s: failed to edit placeholder, falling back", log_prefix)
-
-    if placeholder is not None:
-        try:
-            await placeholder.delete()
-        except Exception:
-            logger.exception("%s: failed to delete placeholder", log_prefix)
-
-    await context.bot.send_message(
-        chat_id=placeholder.chat_id if placeholder is not None else None,
-        text=text,
-        parse_mode=parse_mode,
     )
 
 
@@ -466,27 +448,31 @@ def build_tarot_blocks(spread: list[dict], text: str) -> list[dict]:
     return blocks
 
 
-async def _send_tarot_structured(
-    context: ContextTypes.DEFAULT_TYPE,
-    chat_id: int,
-    spread: list[dict],
-    text: str,
-) -> None:
-    """Send tarot reading as a single Rich Message via httpx."""
-    blocks = build_tarot_blocks(spread, text)
-    if not blocks:
-        await context.bot.send_message(
-            chat_id=chat_id, text="Пустой расклад — нечего отправлять."
-        )
-        return
-    try:
-        await send_rich_message(context.bot.token, chat_id, blocks)
-    except Exception:
-        logger.exception("tarot: sendRichMessage failed")
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text="Не удалось отправить расклад. Попробуйте позже.",
-        )
+async def _send_structured(context, chat_id, blocks, plain_text, label):
+    if blocks:
+        try:
+            await send_rich_message(context.bot.token, chat_id, blocks)
+            return
+        except TelegramAPIError as error:
+            logger.warning("%s failed chat_id=%s", error, chat_id)
+            rejected = error.rejected
+        except Exception as error:
+            logger.warning("sendRichMessage failed %s", type(error).__name__)
+            rejected = False
+        if not rejected:
+            # Unknown delivery outcome. Re-sending could publish the answer twice.
+            await context.bot.send_message(
+                chat_id=chat_id, text=f"Не удалось подтвердить отправку. Проверьте, пришёл ли {label}."
+            )
+            return
+    await send_long_message(context.bot, chat_id, plain_text)
+
+
+async def _send_tarot_structured(context, chat_id, spread, text):
+    await _send_structured(
+        context, chat_id, build_tarot_blocks(spread, text),
+        _tarot_spread_header(spread) + "\n\n" + text, "расклад",
+    )
 
 
 def _split_horoscope_sections(text: str) -> tuple[str, list[str]]:
@@ -495,12 +481,6 @@ def _split_horoscope_sections(text: str) -> tuple[str, list[str]]:
     if not source:
         return "", []
 
-    if "\n" in source:
-        header, rest = source.split("\n", 1)
-        rest = rest.strip()
-    else:
-        return source, []
-
     starts: list[int] = []
     offset = 0
     zodiac_pattern = re.compile(
@@ -508,19 +488,20 @@ def _split_horoscope_sections(text: str) -> tuple[str, list[str]]:
         flags=re.IGNORECASE,
     )
 
-    for line in rest.splitlines(keepends=True):
+    for line in source.splitlines(keepends=True):
         probe = line.strip()
         if zodiac_pattern.match(probe):
             starts.append(offset)
         offset += len(line)
 
     if not starts:
-        return header.strip(), [rest] if rest else []
+        return source, []
 
+    header = source[:starts[0]]
     sections: list[str] = []
     for idx, start in enumerate(starts):
-        end = starts[idx + 1] if idx + 1 < len(starts) else len(rest)
-        section = rest[start:end].strip()
+        end = starts[idx + 1] if idx + 1 < len(starts) else len(source)
+        section = source[start:end].strip()
         if section:
             sections.append(section)
     return header.strip(), sections
@@ -578,10 +559,7 @@ def _extract_horoscope_footer(sections: list[str]) -> str:
         return ""
     head, tail = last_section.rsplit("\n\n", 1)
     tail_clean = tail.strip()
-    has_translation_parentheses = bool(
-        re.search(r"[A-Za-zÀ-ÿ][^()\n]*\([^)\n]{3,}\)", tail_clean)
-    )
-    if not (tail_clean and has_translation_parentheses):
+    if not _looks_like_french_footer(tail_clean):
         return ""
     sections[-1] = head.strip()
     return tail_clean
@@ -627,26 +605,10 @@ def build_ai_horoscope_blocks(text: str) -> list[dict]:
     return blocks
 
 
-async def _send_ai_horoscope_structured(
-    context: ContextTypes.DEFAULT_TYPE,
-    chat_id: int,
-    text: str,
-) -> None:
-    """Send AI horoscope as a single Rich Message via httpx."""
-    blocks = build_ai_horoscope_blocks(text)
-    if not blocks:
-        await context.bot.send_message(
-            chat_id=chat_id, text="Пустой гороскоп — нечего отправлять."
-        )
-        return
-    try:
-        await send_rich_message(context.bot.token, chat_id, blocks)
-    except Exception:
-        logger.exception("ai_horoscope: sendRichMessage failed")
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text="Не удалось отправить гороскоп. Попробуйте позже.",
-        )
+async def _send_ai_horoscope_structured(context, chat_id, text):
+    await _send_structured(
+        context, chat_id, build_ai_horoscope_blocks(text), text, "гороскоп"
+    )
 
 
 @pause
@@ -658,73 +620,42 @@ async def ai_horoscope(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not await ensure_master_in_chat_for_ai(update, context):
         return
 
-    chat_data = ensure_chat_state(context)
-    horoscope_history = chat_data["horoscope_history"]
-    history = list(horoscope_history) if horoscope_history else None
-    prompt = await build_ai_horoscope_user_message(history)
-    messages = [
-        {"role": "system", "content": const.professional_prompt_ai_horoscope},
-        {"role": "user", "content": prompt},
-    ]
-    if horoscope_history:
-        previous_messages = [
-            {"role": "assistant", "content": message}
-            for message in horoscope_history
-        ]
-        messages = previous_messages + messages
+    cache = context.bot_data.get("daily_horoscope")
+    if cache is None:
+        mode = context.bot_data.get("mode", "dev")
+        cache = DailyHoroscope(Path("var") / f"ai-horoscope-{mode}.json")
+        context.bot_data["daily_horoscope"] = cache
 
-    placeholder = None
-    try:
-        async with _animated_placeholder(
-            update,
-            context,
-            _AI_HOROSCOPE_PLACEHOLDER,
-            log_prefix="ai_horoscope",
-        ) as placeholder:
-            stream = await client.chat.completions.create(
-                model="deepseek-v4-flash",
-                reasoning_effort="high",
-                extra_body={"thinking": {"type": "enabled"}},
-                messages=messages,
-                stream=True,
-            )
-            text = await parse_stream(stream)
-    except Exception:
-        logger.exception("ai_horoscope: API error")
-        await _fail_placeholder(
-            context,
-            placeholder,
-            update.effective_chat.id,
-            "Не удалось сгенерировать гороскоп. Попробуйте позже.",
-            log_prefix="ai_horoscope",
-        )
-        return
+    async with cache.lock:
+        today = moscow_now().date()
+        if cache.day != today or not cache.text:
+            placeholder = None
+            try:
+                async with _animated_placeholder(
+                    update, context, _AI_HOROSCOPE_PLACEHOLDER, log_prefix="ai_horoscope"
+                ) as placeholder:
+                    prompt = await build_ai_horoscope_user_message(
+                        [cache.text] if cache.text else None, day=today
+                    )
+                    messages = [
+                        {"role": "system", "content": const.professional_prompt_ai_horoscope},
+                        {"role": "user", "content": prompt},
+                    ]
+                    cache.save(today, await _generate_text(messages))
+            except Exception:
+                logger.warning("ai_horoscope: generation failed")
+                await _fail_placeholder(
+                    context, placeholder, update.effective_chat.id,
+                    "Не удалось сгенерировать гороскоп. Попробуйте позже.",
+                    log_prefix="ai_horoscope",
+                )
+                return
+        else:
+            placeholder = None
+        text = cache.text
 
-    if not (text or "").strip():
-        logger.warning("ai_horoscope: empty model response")
-        await _fail_placeholder(
-            context,
-            placeholder,
-            update.effective_chat.id,
-            "Пустой ответ модели. Попробуйте ещё раз.",
-            log_prefix="ai_horoscope",
-        )
-        return
-
-    horoscope_history.append(text)
-    try:
-        if placeholder is not None:
-            await placeholder.delete()
-    except Exception:
-        logger.exception("ai_horoscope: failed to delete placeholder")
-
+    await _delete_placeholder(placeholder, "ai_horoscope")
     await _send_ai_horoscope_structured(context, update.effective_chat.id, text)
-    logger.info(
-        "ai_horoscope: user_message_len=%s horoscope_history_count=%s text_len=%s",
-        len(prompt),
-        len(horoscope_history),
-        len(text),
-    )
 
 
 def _build_tarot_spread(deck: list[dict]) -> list[dict]:
@@ -782,16 +713,9 @@ async def tarot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         async with _animated_placeholder(
             update, context, tarot_frames, log_prefix="tarot"
         ) as placeholder:
-            stream = await client.chat.completions.create(
-                model="deepseek-v4-flash",
-                reasoning_effort="high",
-                extra_body={"thinking": {"type": "enabled"}},
-                messages=request,
-                stream=True,
-            )
-            text = await parse_stream(stream)
+            text = await _generate_text(request)
     except Exception:
-        logger.exception("tarot: API error")
+        logger.warning("tarot: API error")
         await _fail_placeholder(
             context,
             placeholder,
@@ -812,16 +736,10 @@ async def tarot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         return
 
-    try:
-        if placeholder is not None:
-            await placeholder.delete()
-    except Exception:
-        logger.exception("tarot: failed to delete placeholder")
-
+    await _delete_placeholder(placeholder, "tarot")
     await _send_tarot_structured(
         context, update.effective_chat.id, spread, text
     )
-    logger.info("tarot: delivered reading text_len=%s", len(text))
 
 
 MAGIC_PREDICTION_CALLBACK = "mp:flip"
@@ -882,6 +800,7 @@ async def magic_prediction(
     )
 
 
+@pause
 @_background_ai
 async def magic_prediction_callback(
     update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -904,19 +823,12 @@ async def magic_prediction_callback(
             parse_mode="markdown",
         )
     except Exception:
-        logger.exception("magic_prediction: failed to edit placeholder message")
+        logger.warning("magic_prediction: failed to edit placeholder message")
 
     try:
-        stream = await client.chat.completions.create(
-            model="deepseek-v4-flash",
-            reasoning_effort="high",
-            extra_body={"thinking": {"type": "enabled"}},
-            messages=_build_magic_prediction_messages(luck_level),
-            stream=True,
-        )
-        text = await parse_stream(stream)
+        text = await _generate_text(_build_magic_prediction_messages(luck_level))
     except Exception:
-        logger.exception("magic_prediction: API error")
+        logger.warning("magic_prediction: API error")
         try:
             await query.edit_message_text(
                 text="Не удалось сгенерировать предсказание. Попробуйте позже.",
@@ -924,7 +836,7 @@ async def magic_prediction_callback(
                 parse_mode="markdown",
             )
         except Exception:
-            logger.exception("magic_prediction: failed to edit error message")
+            logger.warning("magic_prediction: failed to edit error message")
         return
 
     if not (text or "").strip():
@@ -936,7 +848,7 @@ async def magic_prediction_callback(
                 parse_mode="markdown",
             )
         except Exception:
-            logger.exception("magic_prediction: failed to edit empty-response message")
+            logger.warning("magic_prediction: failed to edit empty-response message")
         return
 
     header = f"🪙 Уровень удачи: *{luck_level}*\n\n"
@@ -944,7 +856,7 @@ async def magic_prediction_callback(
     try:
         await query.edit_message_text(text=final_text, parse_mode="markdown")
     except Exception:
-        logger.exception(
+        logger.warning(
             "magic_prediction: failed to edit final message, falling back to a new send"
         )
         await send_long_message(

@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .environment import env_bool, env_int
 from .models import (
     AgentCost,
     AgentType,
@@ -341,26 +342,6 @@ PERMANENT_CONTACT_NPC_IDS = frozenset(
 )
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    normalized = value.strip().lower()
-    if normalized in {"1", "true", "yes", "on"}:
-        return True
-    if normalized in {"0", "false", "no", "off"}:
-        return False
-    raise ValueError(f"{name} must be a boolean")
-
-
-def _env_int(name: str, default: int) -> int:
-    value = os.getenv(name)
-    try:
-        return default if value is None else int(value)
-    except ValueError as error:
-        raise ValueError(f"{name} must be an integer") from error
-
-
 def _allowed_chat_ids() -> frozenset[int]:
     raw = os.getenv("SPY_GAME_ALLOWED_CHAT_IDS", "").strip()
     if not raw:
@@ -437,8 +418,6 @@ class SpySettings:
     cooperative_required_contributions: int = 3
     cooperative_reward_agent: str = "informant"
     cooperative_reward_amount: int = 2
-    chase_starter_reward: AgentCost = AgentCost("informant", 1)
-    chase_interceptor_reward: AgentCost = AgentCost("operative", 1)
     agency_max_level: int = 5
     agency_required_reputation: int = 3
     agency_required_directors: int = 1
@@ -602,9 +581,6 @@ class SpySettings:
             raise ValueError("cooperative operation reward agent is unknown")
         if self.cooperative_reward_amount <= 0:
             raise ValueError("cooperative operation reward must be positive")
-        for reward in (self.chase_starter_reward, self.chase_interceptor_reward):
-            if reward.agent_type not in AGENT_TYPES or reward.amount <= 0:
-                raise ValueError("chase rewards must contain known agents")
         if self.agency_max_level <= 0 or self.agency_required_reputation <= 0:
             raise ValueError("agency progression settings must be positive")
         if not 0 <= self.agency_rare_bonus_percent <= 20:
@@ -812,32 +788,32 @@ class SpySettings:
         )
         return cls(
             mode=mode,
-            enabled=_env_bool("SPY_GAME_ENABLED", False),
+            enabled=env_bool("SPY_GAME_ENABLED", False),
             database_path=Path(os.getenv("SPY_GAME_DB_PATH", default_path)),
             allowed_chat_ids=_allowed_chat_ids(),
-            tick_seconds=_env_int("SPY_GAME_TICK_SECONDS", 30),
-            event_lifetime_seconds=_env_int("SPY_GAME_EVENT_LIFETIME_SECONDS", 3 * 60),
-            allow_manual_spawn=_env_bool("SPY_GAME_ALLOW_MANUAL_SPAWN", mode == "dev"),
-            narrator_generation_cooldown_seconds=_env_int(
+            tick_seconds=env_int("SPY_GAME_TICK_SECONDS", 30),
+            event_lifetime_seconds=env_int("SPY_GAME_EVENT_LIFETIME_SECONDS", 3 * 60),
+            allow_manual_spawn=env_bool("SPY_GAME_ALLOW_MANUAL_SPAWN", mode == "dev"),
+            narrator_generation_cooldown_seconds=env_int(
                 "SPY_GAME_NARRATOR_GENERATION_COOLDOWN_SECONDS", 300
             ),
-            narrator_refresh_seconds=_env_int(
+            narrator_refresh_seconds=env_int(
                 "SPY_GAME_NARRATOR_REFRESH_SECONDS", 6 * 60 * 60
             ),
-            llm_narrator_enabled=_env_bool("SPY_GAME_LLM_NARRATOR_ENABLED", False),
-            llm_narrator_timeout_seconds=_env_int(
+            llm_narrator_enabled=env_bool("SPY_GAME_LLM_NARRATOR_ENABLED", False),
+            llm_narrator_timeout_seconds=env_int(
                 "SPY_GAME_LLM_NARRATOR_TIMEOUT_SECONDS", 8
             ),
-            llm_director_enabled=_env_bool("SPY_GAME_LLM_DIRECTOR_ENABLED", False),
-            llm_director_timeout_seconds=_env_int(
+            llm_director_enabled=env_bool("SPY_GAME_LLM_DIRECTOR_ENABLED", False),
+            llm_director_timeout_seconds=env_int(
                 "SPY_GAME_LLM_DIRECTOR_TIMEOUT_SECONDS", 8
             ),
-            llm_mole_enabled=_env_bool("SPY_GAME_LLM_MOLE_ENABLED", True),
-            llm_mole_timeout_seconds=_env_int("SPY_GAME_LLM_MOLE_TIMEOUT_SECONDS", 15),
-            html5_mole_enabled=_env_bool("SPY_GAME_HTML5_MOLE_ENABLED", False),
-            death_mission_enabled=_env_bool("SPY_GAME_DEATH_ROGUELITE_ENABLED", False),
-            death_mission_seconds=_env_int("SPY_GAME_DEATH_MISSION_SECONDS", 900),
-            mole_game_run_seconds=_env_int("SPY_GAME_MOLE_RUN_SECONDS", 5 * 60),
+            llm_mole_enabled=env_bool("SPY_GAME_LLM_MOLE_ENABLED", True),
+            llm_mole_timeout_seconds=env_int("SPY_GAME_LLM_MOLE_TIMEOUT_SECONDS", 15),
+            html5_mole_enabled=env_bool("SPY_GAME_HTML5_MOLE_ENABLED", False),
+            death_mission_enabled=env_bool("SPY_GAME_DEATH_ROGUELITE_ENABLED", False),
+            death_mission_seconds=env_int("SPY_GAME_DEATH_MISSION_SECONDS", 900),
+            mole_game_run_seconds=env_int("SPY_GAME_MOLE_RUN_SECONDS", 5 * 60),
         )
 
     def chat_is_allowed(self, chat_id: int) -> bool:

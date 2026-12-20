@@ -60,7 +60,7 @@ def _event_keyboard(
             [
                 [
                     InlineKeyboardButton(
-                        "Поставить сеть на кон",
+                        "Проверить ставку",
                         callback_data=f"spy:death:{event.event_id}",
                     )
                 ]
@@ -330,7 +330,7 @@ def build_event_blocks(
                 "случайный предмет и 3 агентов Tier 1. "
                 f"Окно: ~{lifetime_minutes} мин."
                 if is_mole
-                else f"Два нажатия для подтверждения. Шанс успеха {death_success_percent}%: "
+                else f"Ставка требует отдельного подтверждения. Шанс успеха {death_success_percent}%: "
                 "провал заберёт всех агентов, успех вернёт состав "
                 f"×{death_reward_multiplier} и даст Tier 3. "
                 f"Окно: ~{lifetime_minutes} мин."

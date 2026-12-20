@@ -91,15 +91,7 @@ class RecruitmentRepository(RepositoryComponent):
                 )
             ):
                 reward = Reward(reward.agent_type, reward.amount + 1)
-        connection.execute(
-            """
-            INSERT INTO user_agents(user_id, agent_type, amount)
-            VALUES (?, ?, ?)
-            ON CONFLICT(user_id, agent_type) DO UPDATE SET
-                amount = amount + excluded.amount
-            """,
-            (user_id, reward.agent_type, reward.amount),
-        )
+        self.economy.add_reward(connection, user_id, reward)
         connection.execute(
             """
             INSERT INTO event_history(

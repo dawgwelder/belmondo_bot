@@ -11,9 +11,9 @@ from .formatting import _display_name
 
 async def _death_mission_callback(update, context, category, value):
     service = _service(context)
-    async with death_mission_ui.delivery_lock(service):
+    message_id = getattr(update.callback_query.message, "message_id", None)
+    async with death_mission_ui.delivery_lock(service, update.effective_chat.id, message_id):
         await _death_mission_callback_locked(update, context, category, value)
-    await death_mission_ui.publish_pending(service, context.bot)
 
 
 async def _death_mission_callback_locked(update, context, category, value):
@@ -27,35 +27,33 @@ async def _death_mission_callback_locked(update, context, category, value):
         await query.answer("Откройте сообщение операции в группе.", show_alert=True)
         return
     message_id = query.message.message_id
-    code = None
+    nav = None
+    revision = None
     try:
         if category == "deathmenu":
-            event_matches = await service.database.read(
-                lambda connection: connection.execute(
-                    "SELECT 1 FROM game_events WHERE id=? AND chat_id=? AND message_id=?",
-                    (value, chat.id, message_id),
-                ).fetchone()
-                is not None
-            )
-            if not event_matches:
-                await query.answer("Это сообщение другой операции.", show_alert=True)
-                return
             result = await service.start_death_mission(
                 chat_id=chat.id,
                 message_id=message_id,
                 user_id=user.id,
                 username=user.username,
                 display_name=_display_name(user),
+                text_event_id=value,
             )
-            if not result.launch_token:
+            if result.status == "not_found":
+                await query.answer("Это сообщение другой операции.", show_alert=True)
+                return
+            if not result.run_id:
                 await query.answer(
                     "Операция уже занята или недоступна.", show_alert=True
                 )
                 return
-            run_id = await service.death_mission_run_id(result.launch_token)
+            run_id = result.run_id
         else:
-            run_id, revision, code = value.split(".")
-            if not death_mission_ui.is_navigation(code):
+            run_id, raw_revision, code = value.split(".")
+            revision = int(raw_revision)
+            if death_mission_ui.is_navigation(code):
+                nav = code
+            else:
                 action, choice = death_mission_ui.decode(code)
                 result = await service.mission_callback(
                     run_id=run_id,
@@ -63,7 +61,7 @@ async def _death_mission_callback_locked(update, context, category, value):
                     chat_id=chat.id,
                     message_id=message_id,
                     action=action,
-                    revision=int(revision),
+                    revision=revision,
                     operation_id=query.id,
                     choice=choice,
                 )
@@ -102,12 +100,14 @@ async def _death_mission_callback_locked(update, context, category, value):
             await query.answer("Это операция другого агента.", show_alert=True)
             return
         payload, event_id = latest
-        if category == "deathmenu" or (code and death_mission_ui.is_navigation(code)):
+        if nav and revision != payload["revision"]:
+            await query.answer(death_mission_ui.ERRORS["STALE_REVISION"], show_alert=True)
+            nav = None
+        elif category == "deathmenu" or nav:
             await query.answer()
         if payload["status"] in death_mission_ui.TERMINAL:
             return
-        nav = code if code and death_mission_ui.is_navigation(code) else None
-        if nav == "askextract" and not payload["mission"]["checkpoint"]:
+        if nav == "askextract" and not payload["mission"].get("checkpoint"):
             return
         markup = death_mission_ui.keyboard(payload, run_id, event_id, nav)
         copy = death_mission_ui.text(payload, nav)

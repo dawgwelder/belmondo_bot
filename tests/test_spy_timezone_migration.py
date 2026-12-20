@@ -132,7 +132,7 @@ async def test_migration_preserves_deadlines_precision_nulls_and_restarts(tmp_pa
                 connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[
                     0
                 ]
-                == 22
+                == len(list((Path(__file__).parents[1] / "spy_game/migrations").glob("[0-9][0-9][0-9]_*.sql")))
             )
             assert all(
                 row[0].endswith("+03:00")

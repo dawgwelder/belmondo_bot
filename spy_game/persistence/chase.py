@@ -174,13 +174,15 @@ class ChaseRepository(RepositoryComponent):
             (now_value,),
         ).fetchall():
             self.finish_event(connection, row["event_id"], now_value)
+        # SQLite keeps the left side of CROSS JOIN first. Start from the
+        # partial due index even before ANALYZE has collected statistics.
         return tuple(
             self.get_result(connection, row["event_id"])
             for row in connection.execute(
-                """SELECT c.event_id FROM chase_rounds c JOIN game_events e ON e.id=c.event_id
+                """SELECT c.event_id FROM chase_rounds c CROSS JOIN game_events e ON e.id=c.event_id
                WHERE e.status='resolved' AND c.notified_at IS NULL AND e.message_id IS NOT NULL
-                 AND (c.next_attempt_at IS NULL OR c.next_attempt_at <= ?)
-               ORDER BY c.next_attempt_at, c.event_id LIMIT 20""",
+                 AND COALESCE(c.next_attempt_at, '') <= ?
+               ORDER BY COALESCE(c.next_attempt_at, ''), c.event_id LIMIT 20""",
                 (now_value,),
             ).fetchall()
         )

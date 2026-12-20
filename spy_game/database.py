@@ -75,7 +75,10 @@ class SQLiteDatabase:
                 "moscow_timestamp",
                 1,
                 lambda value: (
-                    None if value is None else moscow_iso(datetime.fromisoformat(value))
+                    # Python 3.10 requires an explicit offset for the UTC suffix.
+                    None if value is None else moscow_iso(
+                        datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    )
                 ),
             )
             mode = connection.execute("PRAGMA journal_mode=WAL").fetchone()[0]
@@ -116,7 +119,21 @@ class SQLiteDatabase:
                     raise
 
     async def read(self, operation: Callable[[sqlite3.Connection], T]) -> T:
-        return await self._submit(self._run_sync, operation, False)
+        """Read in autocommit mode. Each SELECT can see a different commit."""
+        return await self._submit(self._read_sync, operation, False)
+
+    async def snapshot(self, operation: Callable[[sqlite3.Connection], T]) -> T:
+        """Run all SELECTs against a single read-only SQLite snapshot."""
+        return await self._submit(self._read_sync, operation, True)
+
+    def _read_sync(
+        self, operation: Callable[[sqlite3.Connection], T], snapshot: bool
+    ) -> T:
+        with closing(self._connect()) as connection, connection:
+            connection.execute("PRAGMA query_only=ON")
+            if snapshot:
+                connection.execute("BEGIN")
+            return operation(connection)
 
     async def transaction(
         self,
@@ -132,18 +149,13 @@ class SQLiteDatabase:
         immediate: bool,
     ) -> T:
         with closing(self._connect()) as connection, connection:
-            if not immediate:
-                return operation(connection)
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                result = operation(connection)
-                if self.before_commit is not None:
-                    self.before_commit(connection)
-                connection.commit()
-                return result
-            except Exception:
-                connection.rollback()
-                raise
+            # The connection context commits only after both callbacks
+            # succeed and rolls back if either callback raises.
+            connection.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+            result = operation(connection)
+            if self.before_commit is not None:
+                self.before_commit(connection)
+            return result
 
     async def _submit(self, callback, *args):
         if self._closed:

@@ -246,6 +246,8 @@ async def test_tick_compacts_expired_events_and_preserves_personal_mission_resul
     monkeypatch,
 ):
     service = SimpleNamespace(
+        claim_event_delivery=AsyncMock(return_value=True),
+        mark_event_closed=AsyncMock(),
         tick=AsyncMock(
             return_value=TickResult(
                 expired=(
@@ -269,7 +271,6 @@ async def test_tick_compacts_expired_events_and_preserves_personal_mission_resul
         ),
     )
     monkeypatch.setattr(jobs, "_service", lambda context: service)
-    monkeypatch.setattr(jobs.death_mission_ui, "publish_pending", AsyncMock())
     bot = SimpleNamespace(
         edit_message_text=AsyncMock(), edit_message_reply_markup=AsyncMock()
     )
@@ -279,6 +280,7 @@ async def test_tick_compacts_expired_events_and_preserves_personal_mission_resul
         for call in bot.edit_message_text.await_args_list
     }
     assert set(edits) == {1, 2, 4}
+    assert service.mark_event_closed.await_count == 3
     assert (
         edits[1]["text"]
         == "⌛ Набор: время истекло.\nКонтакты: 1/3\nПодтверждены: @bond"

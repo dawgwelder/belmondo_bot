@@ -101,15 +101,7 @@ class InterceptRepository(RepositoryComponent):
                 f"intercept:{event_id}",
                 now_value,
             )
-            connection.execute(
-                """
-                INSERT INTO user_items(user_id, item_type, amount)
-                VALUES (?, ?, ?)
-                ON CONFLICT(user_id, item_type) DO UPDATE SET
-                    amount = amount + excluded.amount
-                """,
-                (user_id, reward.reward_id, reward.amount),
-            )
+            self.economy.add_drop_reward(connection, user_id, reward)
         metadata = json.dumps(
             {
                 "config_id": scenario.id,
@@ -355,6 +347,9 @@ class InterceptRepository(RepositoryComponent):
                 InterceptGameStatus.ALREADY_RESOLVED,
             )
 
+        # Older clients may send an empty auto-finish when their clock is fast.
+        if not locks:
+            return self._intercept_game_run(row, prompt, InterceptGameStatus.READY)
         targets = tuple(json.loads(row["targets_json"]))
         score = sum(
             max(0, 1000 - abs(target - locked) * 100)
@@ -446,6 +441,7 @@ class InterceptRepository(RepositoryComponent):
         )
         return InterceptGameRun(
             result_status,
+            newly_won=result_status is InterceptGameStatus.WON,
             run_id=row["id"],
             event_id=row["event_id"],
             chat_id=row["chat_id"],

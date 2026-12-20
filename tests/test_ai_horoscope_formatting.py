@@ -1,22 +1,9 @@
 import json
-import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import httpx
 import pytest
 
-from time_utils import MOSCOW
-
-sys.modules.setdefault(
-    "config",
-    SimpleNamespace(
-        client=Mock(),
-        logger=Mock(),
-        TELEGRAM_MAX_MESSAGE_LENGTH=4096,
-        tz=MOSCOW,
-    ),
-)
 
 from handlers.ai import (
     build_ai_horoscope_blocks,
@@ -151,7 +138,7 @@ async def test_send_rich_message_raises_on_api_error():
             200, json={"ok": False, "description": "Bad Request: invalid blocks"}
         )
 
-    with pytest.raises(TelegramAPIError, match="invalid blocks"):
+    with pytest.raises(TelegramAPIError, match="request rejected"):
         await send_rich_message(
             "T",
             1,
@@ -260,3 +247,12 @@ def test_build_tarot_blocks_fallback_without_sections():
         "summary": "Гадание",
         "blocks": [{"type": "paragraph", "text": "Просто сплошной текст."}],
     } in blocks
+
+
+def test_horoscope_preserves_entire_intro_and_first_sign_without_header():
+    intro = "Прогноз на сегодня\nВторая строка\n\nТретья строка"
+    forecast = "Овен. Новость\nТелец. Хороший день"
+    blocks = build_ai_horoscope_blocks(intro + "\n" + forecast)
+    assert blocks[0] == {"type": "paragraph", "text": intro}
+    assert [block["summary"] for block in blocks[1:]] == ["Овен", "Телец"]
+    assert build_ai_horoscope_blocks(forecast) == blocks[1:]

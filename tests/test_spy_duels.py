@@ -402,9 +402,9 @@ def test_every_duel_action_beats_two_and_loses_to_two():
 
 
 def test_duel_stake_argument_is_optional_and_explicit():
-    assert duel_handlers._requested_stake(SimpleNamespace(args=["@bond"])) == 1
+    assert duel_handlers._requested_stake(SimpleNamespace(args=["@bond"]), "@bond") == 1
     assert duel_handlers._requested_stake(SimpleNamespace(args=[])) == 1
-    assert duel_handlers._requested_stake(SimpleNamespace(args=["@bond", "3"])) == 3
+    assert duel_handlers._requested_stake(SimpleNamespace(args=["@bond", "3"]), "@bond") == 3
     assert duel_handlers._requested_stake(SimpleNamespace(args=["3"])) == 3
 
 
@@ -537,5 +537,35 @@ async def test_duel_command_defaults_to_one_agent_wager(tmp_path, monkeypatch):
         assert persisted.stake_amount == 1
         assert persisted.message_id == 901
         assert job_queue.run_once.call_args.args[0] is duel_handlers.duel_accept_timeout
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_all_move_pairs_settle_server_winner_once(tmp_path):
+    service = await service_with_agents(tmp_path, challenger=100, opponent=100)
+    try:
+        # FixedRandom assigns equal moves to the challenger.
+        for first in DUEL_BEATS:
+            for second in DUEL_BEATS:
+                duel_id = f"{first}-{second}"
+                await create_wager(service, duel_id)
+                await service.accept_duel_wager(
+                    duel_id=duel_id, user_id=2, username="opponent",
+                    display_name="Opponent", now=NOW,
+                )
+                await service.choose_duel_move(
+                    duel_id=duel_id, user_id=1, action=first, now=NOW,
+                )
+                result = await service.choose_duel_move(
+                    duel_id=duel_id, user_id=2, action=second, now=NOW,
+                )
+                winner = 1 if first == second or second in DUEL_BEATS[first] else 2
+                assert result.winner_user_id == winner, duel_id
+                assert result.resolution == "moves"
+                assert await balance(service, 1) + await balance(service, 2) == 200
+        assert await service.database.read(
+            lambda connection: connection.execute("SELECT COUNT(*) FROM spy_duel_history").fetchone()[0]
+        ) == 25
     finally:
         await service.close()

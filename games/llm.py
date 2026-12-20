@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 import const
-from config import client, logger
+from config import get_client, logger
 from telegram_utils import parse_stream
 
 GAME_MODEL = "deepseek-v4-flash"
@@ -72,15 +72,16 @@ async def request_json(
             "Верни только валидный JSON без пояснений."
         )
         try:
-            stream = await client.chat.completions.create(
+            stream = await get_client().chat.completions.create(
                 model=GAME_MODEL,
                 messages=ai_messages(current_prompt),
                 stream=True,
             )
-            payload = extract_json(await parse_stream(stream))
+            async with stream as response:
+                payload = extract_json(await parse_stream(response))
             validated = validator(payload)
             if validated is not None:
                 return validated
         except Exception:
-            logger.exception("games.llm: failed attempt=%s", attempt)
+            logger.warning("games.llm: failed attempt=%s", attempt)
     return None

@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 import threading
+from contextlib import closing
 
 import pytest
 import pytest_asyncio
@@ -197,3 +198,64 @@ async def test_cancelled_waiter_closes_connection_when_worker_finishes(
     # The next queued operation is a barrier for the cancelled waiter's worker.
     assert await database.read(lambda c: c.execute("SELECT 2").fetchone()[0]) == 2
     assert_closed(connections)
+
+
+def values(connection):
+    return [
+        row[0] for row in connection.execute("SELECT value FROM probe ORDER BY value")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kwargs", [{}, {"immediate": True}])
+@pytest.mark.parametrize("error", ["operation", "hook", None])
+async def test_transaction_always_includes_hook_and_rolls_back(
+    tracked_database, kwargs, error
+):
+    database, _ = tracked_database
+    await database.transaction(lambda c: c.execute("CREATE TABLE probe(value INTEGER)"))
+
+    def operation(connection):
+        assert connection.in_transaction
+        connection.execute("INSERT INTO probe VALUES (1)")
+        if error == "operation":
+            raise RuntimeError("operation")
+        return "done"
+
+    def hook(connection):
+        assert connection.in_transaction
+        connection.execute("INSERT INTO probe VALUES (2)")
+        if error == "hook":
+            raise RuntimeError("hook")
+
+    database.before_commit = hook
+    if error is None:
+        assert await database.transaction(operation, **kwargs) == "done"
+        assert await database.read(values) == [1, 2]
+    else:
+        with pytest.raises(RuntimeError, match=error):
+            await database.transaction(operation, **kwargs)
+        assert await database.read(values) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [False, True])
+async def test_read_only_snapshot_pins_first_read_across_external_write(
+    tracked_database, snapshot
+):
+    database, _ = tracked_database
+    await database.initialize()
+    await database.transaction(lambda c: c.execute("CREATE TABLE probe(value INTEGER)"))
+    read = database.snapshot if snapshot else database.read
+
+    def observe(connection):
+        before = values(connection)
+        with closing(sqlite3.connect(database.path)) as writer, writer:
+            writer.execute("INSERT INTO probe VALUES (3)")
+        return before, values(connection)
+
+    database.before_commit = lambda c: pytest.fail("read invoked a write hook")
+    assert await read(observe) == ([], [] if snapshot else [3])
+    assert await read(values) == [3]
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        await read(lambda c: c.execute("INSERT INTO probe VALUES (4)"))

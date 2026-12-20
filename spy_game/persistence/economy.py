@@ -39,6 +39,10 @@ class EconomyRepository(RepositoryComponent):
     ) -> Profile:
         now_value = _iso(now)
         self.ensure_user(connection, user_id, username, display_name, now_value)
+        return self.get_profile(connection, user_id)
+
+    @staticmethod
+    def get_profile(connection: sqlite3.Connection, user_id: int) -> Profile:
         row = connection.execute(
             """
             SELECT u.*, COALESCE(SUM(a.amount), 0) AS total_agents
@@ -235,6 +239,7 @@ class EconomyRepository(RepositoryComponent):
         chat_id: int,
         user_id: int,
         slot: int,
+        expected_item_type: str,
     ) -> EquipmentResult:
         chat = connection.execute(
             "SELECT enabled FROM chat_state WHERE chat_id = ?",
@@ -242,22 +247,23 @@ class EconomyRepository(RepositoryComponent):
         ).fetchone()
         if chat is None or not chat["enabled"]:
             return EquipmentResult(EquipmentStatus.DISABLED, slot=slot)
-        if slot <= 0:
+        if not 1 <= slot <= self.settings.equipment_slots:
             return EquipmentResult(EquipmentStatus.INVALID_SLOT, slot=slot)
-        row = connection.execute(
+        deleted = connection.execute(
             """
-            SELECT item_type FROM equipped_items
-            WHERE user_id = ? AND slot = ?
+            DELETE FROM equipped_items
+            WHERE user_id = ? AND slot = ? AND item_type = ?
             """,
+            (user_id, slot, expected_item_type),
+        )
+        if deleted.rowcount:
+            return EquipmentResult(EquipmentStatus.SUCCESS, expected_item_type, slot)
+        occupied = connection.execute(
+            "SELECT 1 FROM equipped_items WHERE user_id = ? AND slot = ?",
             (user_id, slot),
         ).fetchone()
-        if row is None:
-            return EquipmentResult(EquipmentStatus.NOT_EQUIPPED, slot=slot)
-        connection.execute(
-            "DELETE FROM equipped_items WHERE user_id = ? AND slot = ?",
-            (user_id, slot),
-        )
-        return EquipmentResult(EquipmentStatus.SUCCESS, row["item_type"], slot)
+        status = EquipmentStatus.STALE if occupied else EquipmentStatus.NOT_EQUIPPED
+        return EquipmentResult(status, slot=slot)
 
     @staticmethod
     def item_is_equipped(

@@ -1,7 +1,12 @@
+import asyncio
 import json
+import re
+from pathlib import Path
 
 from babel.dates import format_date
-from datetime import datetime
+
+from daily_horoscope import save_forecast
+from time_utils import moscow_now
 from telethon_utils import managed_client
 
 
@@ -24,79 +29,62 @@ horo_list = [
 class GodnoscopTracker:
     def __init__(self, config):
         self.config = config
-        self.config["paths"]["gonoscopes_path"] = config["paths"]["gonoscopes_path"]
+        self.path = Path(config["paths"]["gonoscopes_path"])
+        self._lock = asyncio.Lock()
         self.godnoscopes = self.load_data()
         self.not_updated_text = "Они еще не проапдейтили гороскопы!"
 
     @staticmethod
     def get_last_date():
-        return datetime.now().date()  # + timedelta(days=1)
+        return moscow_now().date()
 
-    def parse_post(self, post):
-        date = format_date(self.get_last_date(), locale="ru", format="d MMMM")
-        if post is not None:
-            if date in post:
-                sign = post.split(".")[0]
-                if sign in horo_list:
-                    return sign, post
-                else:
-                    return sign, None
-        return None
+    def parse_post(self, post, day=None):
+        if not post:
+            return None
+        sign = post.split(".", 1)[0].strip()
+        if sign not in horo_list:
+            return None
+        day = day or self.get_last_date()
+        month = format_date(day, locale="ru", format="d MMMM").split(" ", 1)[1]
+        match = re.search(
+            rf"(?<!\d)0?{day.day}\s+{month}\b(?:\s+(\d{{4}})\b)?", post, re.IGNORECASE
+        )
+        if not match or (match[1] and int(match[1]) != day.year):
+            return None
+        return sign, post
 
     async def update_godnoscopes(self):
         async with managed_client(self.config) as client:
-            self.godnoscopes["last_date"] = str(self.get_last_date())
-            self.godnoscopes["data"] = {}
+            day = self.get_last_date()
+            posts = {}
             async for message in client.iter_messages("godnoscopp", limit=20):
-                parsed = self.parse_post(message.text)
-                if parsed is not None:
-                    sign, post = parsed
-                    if post is not None:
-                        self.godnoscopes["data"][sign] = post
+                parsed = self.parse_post(message.text, day)
+                if parsed:
+                    # Telethon yields newest first.
+                    posts.setdefault(*parsed)
+            if self.godnoscopes.get("last_date") == str(day):
+                posts = {**self.godnoscopes["data"], **posts}
+            self.godnoscopes = {"last_date": str(day), "data": posts}
             self.dump_data()
         return self.godnoscopes
 
     def load_data(self):
         try:
-            with open(self.config["paths"]["gonoscopes_path"]) as f:
-                data = json.load(f)
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
-            data = {}
-        return data
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("data"), dict):
+                return data
+        except (ValueError, OSError):
+            pass
+        return {}
 
     def dump_data(self):
-        with open(self.config["paths"]["gonoscopes_path"], "w") as f:
-            json.dump(self.godnoscopes, f)
+        save_forecast(self.path, self.godnoscopes)
 
     async def get_horoscope(self, sign):
-        if (
-            not self.godnoscopes
-            or self.godnoscopes["last_date"] != str(self.get_last_date())
-            or not self.godnoscopes["data"]
-            or sign not in self.godnoscopes["data"]
-        ):
-
-            await self.update_godnoscopes()
-
-        return self.godnoscopes["data"].get(sign, f"{sign}: {self.not_updated_text}")
-
-
-async def main():
-    # Note: config parameter is required but not provided in original main
-    # You'll need to pass a proper config dictionary
-    config = {
-        "auth": {
-            "phone": "your_phone",
-            "api_id": "your_api_id",
-            "api_hash": "your_api_hash"
-        },
-        "paths": {
-            "gonoscopes_path": "godnoscopes.json"
-        }
-    }
-    tracker = GodnoscopTracker(config)
-
-    for sign in horo_list:
-        horoscope = await tracker.get_horoscope(sign)
-
-    tracker.dump_data()
+        async with self._lock:
+            if (
+                self.godnoscopes.get("last_date") != str(self.get_last_date())
+                or sign not in self.godnoscopes["data"]
+            ):
+                await self.update_godnoscopes()
+            return self.godnoscopes["data"].get(sign, f"{sign}: {self.not_updated_text}")

@@ -31,13 +31,13 @@ class MissionsUseCases(UseCases):
         return self.repository.death_mission
 
     async def start_death_mission(
-        self, *, chat_id, message_id, user_id, username, display_name, now=None
+        self, *, chat_id, message_id, user_id, username, display_name, now=None, text_event_id=None
     ) -> DeathMissionRun:
         if not self.chat_is_available(chat_id):
             return DeathMissionRun(
                 {"game_type": "death_operation", "status": "disabled"}
             )
-        token = secrets.token_urlsafe(32)
+        token = secrets.token_urlsafe(32) if text_event_id is None else None
         result = await self.database.transaction(
             lambda connection: self.repository.death_mission.start(
                 connection,
@@ -46,12 +46,13 @@ class MissionsUseCases(UseCases):
                 user_id=user_id,
                 username=username,
                 display_name=display_name,
-                token_hash=self._game_token_hash(token),
+                token_hash=self._game_token_hash(token) if token is not None else None,
+                text_event_id=text_event_id,
                 now=now or moscow_now(),
             ),
             immediate=True,
         )
-        if "revision" in result.payload:
+        if token is not None and "revision" in result.payload:
             return replace(result, launch_token=token)
         return result
 
@@ -158,14 +159,5 @@ class MissionsUseCases(UseCases):
 
     async def reserved_mission_agents(self, user_id):
         return await self.database.read(
-            lambda connection: self.repository.death_mission.bundle(
-                dict(
-                    connection.execute(
-                        "SELECT s.agent_type, SUM(s.amount) FROM death_mission_stakes s "
-                        "JOIN death_mission_runs r ON r.id=s.run_id "
-                        "WHERE r.user_id=? AND r.status='in_run' GROUP BY s.agent_type",
-                        (user_id,),
-                    ).fetchall()
-                )
-            )
+            lambda connection: self.repository.death_mission.reserved_agents(connection, user_id)
         )

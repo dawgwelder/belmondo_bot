@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
+const {createHash, webcrypto} = require("node:crypto");
 
 class Element {
   constructor() {
@@ -30,11 +31,13 @@ function setup({storage = new Map(), ledger = new Map(), failResponse = false, c
     createElement() { return new Element(); },
   };
   const window = {
-    localStorage: {getItem: (k) => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: (k) => storage.delete(k)},
+    crypto:webcrypto,
+    localStorage: {get length() { return storage.size; }, key: i => [...storage.keys()][i],
+      getItem: (k) => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: (k) => storage.delete(k)},
     setInterval: () => 1, clearInterval() {}, clearTimeout() {}, setTimeout: (resolve) => queueMicrotask(resolve),
     matchMedia: () => ({matches:true}),
   };
-  vm.runInNewContext(fs.readFileSync("spy_game/webapp_static/slots.js", "utf8"), {window,document});
+  vm.runInNewContext(fs.readFileSync("spy_game/webapp_static/slots.js", "utf8"), {window,document,TextEncoder});
   async function reload() {
     state.slots.history = [...ledger.values()].reverse();
     state.agents[0].amount = 10 - ledger.size;
@@ -98,6 +101,31 @@ test("history recovers lost result on opening without another POST", async () =>
   assert.equal(reopened.storage.size, 0);
   assert.equal(reopened.calls.length, 0);
   assert.match(reopened.nodes.get("slot-result").textContent, /Потеря: 1/);
+});
+
+test("opaque slot key recovers only this account's pending spin across the upgrade", async () => {
+  const original = setup({failResponse:true});
+  await original.controller.spin();
+  const key = legacy => "spy-slots:v2:" + createHash("sha256").update(legacy).digest("hex");
+  const app = setup({storage:original.storage, ledger:original.ledger});
+  const legacy = original.state.slots.storage_key;
+  for (const other of ["spy-slots:2:-100", "spy-slots:1:-200"]) {
+    await app.controller.restore(key(other));
+    app.state.slots.storage_key = key(other);
+    app.controller.render();
+    assert.equal(app.controller.pending, null);
+    assert.equal(app.storage.has(legacy), true);
+  }
+  await app.controller.restore(key(legacy));
+  app.state.slots.storage_key = key(legacy);
+  app.controller.render();
+  assert.equal(app.storage.has(legacy),false);
+  assert.equal(app.storage.has(key(legacy)),true);
+  assert.match(app.nodes.get("slot-spin").textContent,/Повторить/);
+  await app.controller.spin();
+  assert.deepEqual(app.calls[0].body, original.calls[0].body);
+  assert.equal(app.ledger.size,1);
+  assert.equal(app.storage.size,0);
 });
 
 test("no spending in read-only mode or during another mutation", async () => {

@@ -8,6 +8,7 @@
       Object.assign(this, {api, reload, getState, beginMutation, endMutation, operationId});
       this.pending = null;
       this.storageKey = null;
+      this.storageBlocked = false;
       this.busy = false;
       this.selectedStake = 1;
       this.result = null;
@@ -17,6 +18,28 @@
     }
 
     text(message) { this.$("slot-result").textContent = message; }
+
+    async restore(key) {
+      // Match only the current account and chat. Never send a legacy key to the server.
+      this.storageBlocked = false;
+      try {
+        const storage = window.localStorage;
+        if (storage.getItem(key)) return;
+        for (let i = 0; i < storage.length; i++) {
+          const legacy = storage.key(i);
+          if (!/^spy-slots:\d+:-?\d+$/.test(legacy)) continue;
+          const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(legacy));
+          const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+          if ("spy-slots:v2:" + hex !== key) continue;
+          const saved = storage.getItem(legacy);
+          if (saved && !storage.getItem(key)) storage.setItem(key, saved);
+          storage.removeItem(legacy);
+          return;
+        }
+      } catch (_) {
+        this.storageBlocked = true;
+      }
+    }
 
     clearPending() {
       // Keep the ID in memory if removal fails, so a retry remains harmless.
@@ -42,11 +65,16 @@
       const slots = state.slots;
       if (this.storageKey !== slots.storage_key) {
         this.storageKey = slots.storage_key;
+        this.result = null;
+        this.pendingMessage = "";
+        this.selectedStake = 1;
+        this.text("");
+        for (let i = 0; i < 3; i++) this.$("slot-reel-" + i).textContent = "?";
         try {
           const saved = JSON.parse(window.localStorage.getItem(this.storageKey) || "null");
           this.pending = saved && typeof saved.operation_id === "string"
             && slots.stakes.includes(saved.stake) ? saved : null;
-        } catch (_) { this.pending = null; }
+        } catch (_) { this.pending = null; this.storageBlocked = true; }
       }
       if (!this.busy && this.pending) {
         const settled = slots.history.find((entry) => entry.operation_id === this.pending.operation_id);
@@ -73,11 +101,12 @@
         stakes.append(button);
       });
       const button = this.$("slot-spin");
-      button.disabled = this.busy || !state.context.can_mutate || (!this.pending && balance < this.selectedStake);
+      button.disabled = this.storageBlocked || this.busy || !state.context.can_mutate || (!this.pending && balance < this.selectedStake);
       button.textContent = this.busy ? "Вращение…" : this.pending
         ? "Повторить запрос вращения" : `Крутить · ставка ×${this.selectedStake}`;
       if (!this.busy && this.pending) this.text(this.pendingMessage || "Ответ не получен. Повторите запрос: завершённое вращение не спишет ставку снова.");
       if (!this.busy && !this.result && !this.pending && slots.history.length) this.showResult(slots.history[0]);
+      if (this.storageBlocked) this.text("Не удалось восстановить ставку. Проверьте доступ к хранилищу и откройте приложение заново.");
       this.$("slot-rtp").textContent = `Средняя расчётная выплата — ${slots.rtp_percent.toLocaleString("ru-RU")}% ставки на большом числе вращений. Отдельное вращение может закончиться потерей всей ставки.`;
       const payouts = this.$("slot-payouts");
       payouts.replaceChildren();
@@ -105,7 +134,7 @@
 
     async spin() {
       const state = this.getState();
-      if (!state?.slots || this.busy || !state.context.can_mutate || !this.beginMutation()) return;
+      if (!state?.slots || this.storageBlocked || this.busy || !state.context.can_mutate || !this.beginMutation()) return;
       this.busy = true;
       let animation;
       let requestTimeout;

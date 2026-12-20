@@ -1,5 +1,4 @@
 """Persisted chase timers and serialized Telegram updates."""
-import asyncio
 from datetime import timedelta
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -10,7 +9,7 @@ from spy_game.chase_rules import CHASE_SECONDS
 from spy_game.models import ChaseStatus
 from spy_game.settings import AGENT_TYPES, ITEM_TYPES
 from time_utils import MOSCOW, moscow_now
-from .context import _service
+from .context import _event_lock, _service
 from .formatting import _display_name
 
 
@@ -33,12 +32,6 @@ def chase_text(result):
         f"🏎 Погоня · ход {result.turn}/{len(CHASE_SECONDS)}\n"
         f"Лидер: {result.leader_name}\nПриз: {prize}\n"
         f"Финиш: {deadline} · таймер хода {result.hold_seconds} сек.\n{limit}"
-    )
-
-
-def chase_lock(context, event_id):
-    return context.bot_data.setdefault("spy_chase_edit_locks", {}).setdefault(
-        event_id, asyncio.Lock()
     )
 
 
@@ -98,7 +91,7 @@ async def chase_tick(context):
         results = await service.settle_chases()
         for result in results:
             try:
-                async with chase_lock(context, result.event_id):
+                async with _event_lock(context, result.event_id):
                     await render_chase(
                         context, service, await service.get_chase(result.event_id)
                     )
@@ -117,7 +110,7 @@ async def handle_chase(update, context, category, value):
         update.effective_user,
         update.effective_chat,
     )
-    async with chase_lock(context, value):
+    async with _event_lock(context, value):
         try:
             result = await service.advance_chase(
                 event_id=value,

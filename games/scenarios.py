@@ -255,30 +255,14 @@ class AlibiScenario(GameScenario):
                 or not isinstance(payload.get("analysis"), str)
             ):
                 return None
-            nominations = payload.get("nominations")
-            if not isinstance(nominations, list):
+            nominations = _validate_nominations(payload.get("nominations"), valid_ids)
+            if nominations is None:
                 return None
-            cleaned = []
-            for item in nominations[:3]:
-                if not isinstance(item, dict):
-                    return None
-                player_id = item.get("player_id")
-                if player_id not in valid_ids:
-                    return None
-                if not isinstance(item.get("title"), str) or not isinstance(item.get("reason"), str):
-                    return None
-                cleaned.append(
-                    {
-                        "player_id": player_id,
-                        "title": compact(item["title"], 120),
-                        "reason": compact(item["reason"], 200),
-                    }
-                )
             return {
                 "analysis": compact(payload["analysis"], 1800),
                 "winner_id": winner_id,
                 "suspect_id": suspect_id,
-                "nominations": cleaned,
+                "nominations": nominations,
             }
 
         return await request_json(
@@ -310,17 +294,12 @@ class AlibiScenario(GameScenario):
 
     def format_verdict_message(self, game: dict[str, Any], verdict: dict[str, Any]) -> str:
         players_by_id = {player["id"]: player["name"] for player in player_entries(game)}
-        nominations = "\n".join(
-            f"• {players_by_id[item['player_id']]} — {item['title']}: {item['reason']}"
-            for item in verdict.get("nominations", [])
-        )
-        extra = f"\n\nНоминации:\n{nominations}" if nominations else ""
         return (
             f"{self.title} — вердикт\n\n"
             f"{verdict['analysis']}\n\n"
             f"Самое убедительное алиби: {players_by_id[verdict['winner_id']]}\n"
             f"Главный подозреваемый: {players_by_id[verdict['suspect_id']]}"
-            f"{extra}"
+            f"{_format_nominations(game, verdict)}"
         )
 
 
@@ -416,42 +395,9 @@ class OperationScenario(GameScenario):
             '"nominations":[{"player_id":123,"title":"...","reason":"..."}]}.'
         )
 
-        def validate(payload: dict[str, Any]) -> dict[str, Any] | None:
-            winner_id = payload.get("winner_id")
-            if (
-                not _strict_fields(payload, {"analysis", "winner_id", "nominations"})
-                or not _valid_int_id(winner_id, valid_ids)
-                or not isinstance(payload.get("analysis"), str)
-            ):
-                return None
-            nominations = payload.get("nominations")
-            if not isinstance(nominations, list):
-                return None
-            cleaned = []
-            for item in nominations[:3]:
-                if not isinstance(item, dict):
-                    return None
-                player_id = item.get("player_id")
-                if player_id not in valid_ids:
-                    return None
-                if not isinstance(item.get("title"), str) or not isinstance(item.get("reason"), str):
-                    return None
-                cleaned.append(
-                    {
-                        "player_id": player_id,
-                        "title": compact(item["title"], 120),
-                        "reason": compact(item["reason"], 200),
-                    }
-                )
-            return {
-                "analysis": compact(payload["analysis"], 1800),
-                "winner_id": winner_id,
-                "nominations": cleaned,
-            }
-
         return await request_json(
             prompt,
-            validate,
+            lambda value: _validate_winner_verdict(value, valid_ids),
             corrective_hint="analysis — строка, winner_id — id одного из участников.",
         )
 
@@ -473,15 +419,10 @@ class OperationScenario(GameScenario):
 
     def format_verdict_message(self, game: dict[str, Any], verdict: dict[str, Any]) -> str:
         players_by_id = {player["id"]: player["name"] for player in player_entries(game)}
-        nominations = "\n".join(
-            f"• {players_by_id[item['player_id']]} — {item['title']}: {item['reason']}"
-            for item in verdict.get("nominations", [])
-        )
-        extra = f"\n\nНоминации:\n{nominations}" if nominations else ""
         return (
             f"{self.title} — вердикт\n\n"
             f"{verdict['analysis']}\n\n"
-            f"Лучший план: {players_by_id[verdict['winner_id']]}{extra}"
+            f"Лучший план: {players_by_id[verdict['winner_id']]}{_format_nominations(game, verdict)}"
         )
 
 
@@ -575,42 +516,9 @@ class PitchScenario(GameScenario):
             '"nominations":[{"player_id":123,"title":"...","reason":"..."}]}.'
         )
 
-        def validate(payload: dict[str, Any]) -> dict[str, Any] | None:
-            winner_id = payload.get("winner_id")
-            if (
-                not _strict_fields(payload, {"analysis", "winner_id", "nominations"})
-                or not _valid_int_id(winner_id, valid_ids)
-                or not isinstance(payload.get("analysis"), str)
-            ):
-                return None
-            nominations = payload.get("nominations")
-            if not isinstance(nominations, list):
-                return None
-            cleaned = []
-            for item in nominations[:3]:
-                if not isinstance(item, dict):
-                    return None
-                player_id = item.get("player_id")
-                if player_id not in valid_ids:
-                    return None
-                if not isinstance(item.get("title"), str) or not isinstance(item.get("reason"), str):
-                    return None
-                cleaned.append(
-                    {
-                        "player_id": player_id,
-                        "title": compact(item["title"], 120),
-                        "reason": compact(item["reason"], 200),
-                    }
-                )
-            return {
-                "analysis": compact(payload["analysis"], 1800),
-                "winner_id": winner_id,
-                "nominations": cleaned,
-            }
-
         return await request_json(
             prompt,
-            validate,
+            lambda value: _validate_winner_verdict(value, valid_ids),
             corrective_hint="analysis — строка, winner_id — id одного из участников.",
         )
 
@@ -633,15 +541,10 @@ class PitchScenario(GameScenario):
 
     def format_verdict_message(self, game: dict[str, Any], verdict: dict[str, Any]) -> str:
         players_by_id = {player["id"]: player["name"] for player in player_entries(game)}
-        nominations = "\n".join(
-            f"• {players_by_id[item['player_id']]} — {item['title']}: {item['reason']}"
-            for item in verdict.get("nominations", [])
-        )
-        extra = f"\n\nНоминации:\n{nominations}" if nominations else ""
         return (
             f"{self.title} — вердикт\n\n"
             f"{verdict['analysis']}\n\n"
-            f"Победитель: {players_by_id[verdict['winner_id']]}{extra}"
+            f"Победитель: {players_by_id[verdict['winner_id']]}{_format_nominations(game, verdict)}"
         )
 
 

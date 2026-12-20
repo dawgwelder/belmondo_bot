@@ -11,7 +11,9 @@ MENU_MESSAGE_TTL_SECONDS = 5 * 60
 MAX_DELETE_RETRIES = 2
 
 
-def schedule_menu_cleanup(context, chat, message_id: int) -> None:
+def schedule_menu_cleanup(
+    context, chat, message_id: int, *, seconds: int = MENU_MESSAGE_TTL_SECONDS
+) -> None:
     if getattr(chat, "type", None) not in {"group", "supergroup"}:
         return
     queue = getattr(context, "job_queue", None)
@@ -23,7 +25,7 @@ def schedule_menu_cleanup(context, chat, message_id: int) -> None:
         job.schedule_removal()
     queue.run_once(
         delete_menu_message,
-        MENU_MESSAGE_TTL_SECONDS,
+        seconds,
         data={"chat_id": chat.id, "message_id": message_id, "retries": 0},
         name=name,
         chat_id=chat.id,

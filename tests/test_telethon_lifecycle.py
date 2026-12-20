@@ -38,7 +38,7 @@ async def test_horoscope_update_disconnects_after_success_or_error(
 ):
     config, client = telethon_stub
     tracker = godnoscop_tracker.GodnoscopTracker(config)
-    monkeypatch.setattr(tracker, "parse_post", lambda text: ("ОВЕН", text))
+    monkeypatch.setattr(tracker, "parse_post", lambda text, day: ("ОВЕН", text))
     dump = Mock(side_effect=OSError("dump failed") if failure == "dump" else None)
     monkeypatch.setattr(tracker, "dump_data", dump)
 
@@ -150,7 +150,7 @@ async def test_shared_session_waits_for_full_lifecycle(
 async def test_overlapping_horoscopes_keep_first_readers_results(telethon_stub, monkeypatch):
     config, client = telethon_stub
     tracker = godnoscop_tracker.GodnoscopTracker(config)
-    monkeypatch.setattr(tracker, "parse_post", lambda text: (text.split(":")[0], text))
+    monkeypatch.setattr(tracker, "parse_post", lambda text, day: (text.split(":")[0], text))
     reading = asyncio.Event()
     release_read = asyncio.Event()
     second_started = asyncio.Event()
@@ -177,10 +177,10 @@ async def test_overlapping_horoscopes_keep_first_readers_results(telethon_stub, 
     second = asyncio.create_task(second_fetch())
     try:
         await second_started.wait()
-        assert tracker.godnoscopes["data"] == {"ОВЕН": "ОВЕН:1"}
+        assert not tracker.godnoscopes  # Never expose a half-read day.
         release_read.set()
-        assert await asyncio.gather(first, second) == ["ОВЕН:1", "ТЕЛЕЦ:2"]
-        assert client.disconnect.await_count == 2
+        assert await asyncio.gather(first, second) == ["ОВЕН:1", "ТЕЛЕЦ:1"]
+        assert client.disconnect.await_count == 1
     finally:
         release_read.set()
         await asyncio.gather(first, second, return_exceptions=True)
@@ -242,3 +242,62 @@ async def test_client_partial_start_disconnects(telethon_stub, owner, failure):
     client.start.assert_awaited_once()
     client.disconnect.assert_awaited_once()
     assert not client.connected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit,expected", [(1, [9]), (2, [9]), (3, [7, 9])])
+async def test_summary_boundary_before_limit_and_filter(telethon_stub, limit, expected):
+    config, client = telethon_stub
+
+    async def messages(chat_id, *, limit, offset_id):
+        assert offset_id == 10
+        for message_id in [i for i in range(12, 0, -1) if i < offset_id][:limit]:
+            sender = SimpleNamespace(username="test", bot=message_id == 8)
+            yield SimpleNamespace(
+                id=message_id, sender=None, get_sender=AsyncMock(return_value=sender),
+                text=f"row {message_id}"
+            )
+
+    client.iter_messages = messages
+    rows = await history.fetch_chat_text_messages(42, limit, exclude_message_id=10, config=config)
+    assert [row.message_id for row in rows] == expected
+    assert all(row.sender_name == "test" for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_summary_basic_group_uses_date_not_bot_message_id(telethon_stub):
+    from time_utils import moscow_now
+    config, client = telethon_stub
+    command = moscow_now()
+
+    async def messages(chat_id, *, limit, offset_date):
+        assert offset_date == command
+        yield SimpleNamespace(id=9999, text="Before command", sender=SimpleNamespace(bot=False))
+
+    client.iter_messages = messages
+    rows = await history.fetch_chat_text_messages(-42, 1, before_date=command, config=config)
+    assert [row.message_id for row in rows] == [9999]
+
+
+@pytest.mark.asyncio
+async def test_godnoscop_uses_exact_moscow_date_and_latest_post(telethon_stub, monkeypatch):
+    from datetime import datetime, timedelta
+    from time_utils import MOSCOW
+    config, client = telethon_stub
+    now = datetime(2026, 12, 1, 23, 59, tzinfo=MOSCOW)
+    monkeypatch.setattr(godnoscop_tracker, "moscow_now", lambda: now)
+    tracker = godnoscop_tracker.GodnoscopTracker(config)
+
+    async def posts(*args, **kwargs):
+        for text in ["11 декабря", "21 декабря", "1 декабря 2025",
+                     "1 декабря свежий", "1 декабря старый", "2 декабря"]:
+            yield SimpleNamespace(text="ОВЕН. " + text)
+
+    client.iter_messages = posts
+    assert await tracker.get_horoscope("ОВЕН") == "ОВЕН. 1 декабря свежий"
+    restarted = godnoscop_tracker.GodnoscopTracker(config)
+    assert await restarted.get_horoscope("ОВЕН") == "ОВЕН. 1 декабря свежий"
+    assert client.start.await_count == 1
+    now += timedelta(minutes=1)
+    assert await restarted.get_horoscope("ОВЕН") == "ОВЕН. 2 декабря"
+    assert client.start.await_count == 2

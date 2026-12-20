@@ -8,10 +8,12 @@ change the rendered keyboard; they never reach the repository.
 
 import asyncio
 import logging
+import re
 from datetime import timedelta
+from weakref import WeakValueDictionary
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.error import BadRequest
+from telegram.error import BadRequest, Forbidden, RetryAfter
 
 from .death_mission import signed
 from .death_mission_repository import TERMINAL, iso
@@ -43,6 +45,12 @@ OUTCOMES = {
 TACTIC_CODES = {"balanced": "b", "stealth": "s", "assault": "a"}
 BONUS_LABELS = {"tier3": "Два агента Tier 3", "tier4": "Один агент Tier 4"}
 HP, INTEL, ALARM = "❤️", "🧠", "🚨"
+# Telegram limits callback_data to 64 bytes. All accepted fields are ASCII.
+MISSION_CALLBACK_PATTERN = (
+    r"(?=.{1,64}\Z)spy:mission:[a-f0-9]{24}\.[0-9]+\."
+    r"(?:a|m[34n][bsa]|ui_(?:m|root|t[bsa])|commit|back|askextract|askabandon|extract|abandon"
+    r"|do_[a-z0-9_]+(?::(?:ghost_agent|saboteur))?)"
+)
 
 
 def is_navigation(code):
@@ -318,8 +326,8 @@ def keyboard(payload, run_id, event_id=None, nav=None):
 
     def button(label, code):
         data = f"spy:mission:{run_id}.{revision}.{code}"
-        if len(data.encode()) > 64:
-            raise ValueError("mission callback exceeds Telegram limit")
+        if not re.fullmatch(MISSION_CALLBACK_PATTERN, data):
+            raise ValueError("invalid mission callback data or length")
         return [InlineKeyboardButton(label, callback_data=data)]
 
     rows = []
@@ -396,49 +404,77 @@ def decode(code):
     return code, {}
 
 
-def delivery_lock(service):
-    if not hasattr(service, "_death_outbox_lock"):
-        service._death_outbox_lock = asyncio.Lock()
-    return service._death_outbox_lock
+def delivery_lock(service, chat_id, message_id):
+    # The async context holds a strong reference until the last waiter exits.
+    if not hasattr(service, "_death_edit_locks"):
+        service._death_edit_locks = WeakValueDictionary()
+    return service._death_edit_locks.setdefault((chat_id, message_id), asyncio.Lock())
 
 
 async def publish_pending(service, bot):
-    # The latest view and Telegram edits are serialized with callback rendering.
-    async with delivery_lock(service):
-        rows = await service.database.read(service.repository.death_mission.pending_results)
-        for row in rows:
-            if row["message_id"] is None:
-                continue
-            from .service import moscow_now
+    """Retry persisted terminal views independently of HTTP and update handling."""
+    from .service import moscow_now
 
-            # Back off failed/deleted messages without starving newer results.
-            await service.database.transaction(
-                lambda connection, run_id=row["run_id"]: connection.execute(
-                    "UPDATE death_mission_outbox SET attempts=attempts+1, next_attempt_at=? WHERE run_id=?",
-                    (iso(moscow_now() + timedelta(seconds=60)), run_id),
-                ),
+    rows = await service.database.read(service.repository.death_mission.pending_results)
+    for row in rows:
+        async with delivery_lock(service, row["chat_id"], row["message_id"]):
+            run_id = row["run_id"]
+            now = moscow_now()
+            claimed = await service.database.transaction(
+                lambda c: c.execute(
+                    "UPDATE death_mission_outbox SET attempts=attempts+1, next_attempt_at=? "
+                    "WHERE run_id=? AND delivered_at IS NULL AND unavailable_at IS NULL "
+                    "AND (next_attempt_at IS NULL OR next_attempt_at <= ?)",
+                    (iso(now + timedelta(seconds=60)), run_id, iso(now)),
+                ).rowcount,
                 immediate=True,
             )
+            if not claimed:
+                continue
             label = "@" + row["username"].lstrip("@") if row["username"] else "Скрытый агент"
+            delivered = True
             try:
-                # Idempotent edit survives a crash after Telegram accepted the request.
-                await bot.edit_message_text(
-                    chat_id=row["chat_id"],
-                    message_id=row["message_id"],
-                    text=label + "\n" + text(row["payload"]),
-                    reply_markup=None,
+                await asyncio.wait_for(
+                    bot.edit_message_text(
+                        chat_id=row["chat_id"], message_id=row["message_id"],
+                        text=label + "\n" + text(row["payload"]), reply_markup=None,
+                    ),
+                    timeout=10,
                 )
+            except RetryAfter as error:
+                delay = error.retry_after
+                if not isinstance(delay, timedelta):
+                    delay = timedelta(seconds=delay)
+                await service.database.transaction(
+                    lambda c: c.execute(
+                        "UPDATE death_mission_outbox SET next_attempt_at=? WHERE run_id=?",
+                        (iso(moscow_now() + delay), run_id),
+                    ),
+                    immediate=True,
+                )
+                return
+            except Forbidden:
+                delivered = False
             except BadRequest as error:
-                if "message is not modified" not in str(error).lower():
-                    logger.warning("death_result_edit_failed run_id=%s", row["run_id"])
+                reason = str(error).lower()
+                if "message is not modified" in reason:
+                    pass
+                elif "message to edit not found" in reason or "message can't be edited" in reason:
+                    delivered = False
+                else:
+                    logger.warning("death_result_edit_failed run_id=%s", run_id)
                     continue
             except Exception:
-                logger.warning("death_result_edit_failed run_id=%s", row["run_id"])
+                logger.warning("death_result_edit_failed run_id=%s", run_id)
                 continue
+            if not delivered:
+                logger.warning("death_result_unavailable run_id=%s", run_id)
             await service.database.transaction(
-                lambda connection, run_id=row["run_id"]: connection.execute(
-                    "UPDATE death_mission_outbox SET delivered_at=? WHERE run_id=?",
-                    (iso(moscow_now()), run_id),
+                lambda c: c.execute(
+                    "UPDATE death_mission_outbox SET delivered_at=?, unavailable_at=?, "
+                    "next_attempt_at=NULL WHERE run_id=?",
+                    (iso(moscow_now()) if delivered else None,
+                     None if delivered else iso(moscow_now()), run_id),
                 ),
                 immediate=True,
             )

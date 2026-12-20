@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from telethon_utils import managed_client
@@ -28,11 +29,12 @@ def is_bot_sender(sender: Any) -> bool:
     return bool(getattr(sender, "bot", False))
 
 
-def message_to_chat_message(message: Any) -> ChatMessage | None:
+def message_to_chat_message(message: Any, *, sender: Any = None) -> ChatMessage | None:
     text = getattr(message, "text", None)
     if text is None or not str(text).strip():
         return None
-    sender = getattr(message, "sender", None)
+    if sender is None:
+        sender = getattr(message, "sender", None)
     return ChatMessage(
         message_id=int(getattr(message, "id")),
         sender_name=sender_display_name(sender),
@@ -46,6 +48,7 @@ async def fetch_chat_text_messages(
     limit: int,
     *,
     exclude_message_id: int | None = None,
+    before_date: datetime | None = None,
     config=None,
 ) -> list[ChatMessage]:
     """Load up to ``limit`` recent messages and return chronological text-only rows."""
@@ -54,26 +57,26 @@ async def fetch_chat_text_messages(
 
         config = app_config
 
+    boundary = {}
+    if exclude_message_id is not None:
+        boundary["offset_id"] = exclude_message_id
+    elif before_date is not None:
+        # Basic groups and private chats use account-specific message IDs.
+        boundary["offset_date"] = before_date
     async with managed_client(config) as client:
         collected: list[ChatMessage] = []
-        async for message in client.iter_messages(chat_id, limit=limit):
+        async for message in client.iter_messages(chat_id, limit=limit, **boundary):
+            if exclude_message_id is not None and message.id >= exclude_message_id:
+                continue
             sender = getattr(message, "sender", None)
             if sender is None:
                 try:
                     sender = await message.get_sender()
                 except Exception:
                     sender = None
-            text = getattr(message, "text", None)
-            if text is None or not str(text).strip():
-                continue
-            collected.append(
-                ChatMessage(
-                    message_id=int(message.id),
-                    sender_name=sender_display_name(sender),
-                    text=str(text),
-                    is_bot=is_bot_sender(sender),
-                )
-            )
+            row = message_to_chat_message(message, sender=sender)
+            if row is not None:
+                collected.append(row)
         collected.reverse()
         return filter_text_messages(
             collected, exclude_message_id=exclude_message_id

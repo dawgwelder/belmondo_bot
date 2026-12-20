@@ -19,11 +19,11 @@ class Element {
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function setup(inventory, context, startParam) {
+function setup(inventory, context, startParam, fixture = {}) {
   const nodes = new Map();
   const calls = [];
   const redirects = [];
-  const storage = new Map();
+  const storage = fixture.storage || new Map();
   const localStorage = {
     getItem: (key) => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, String(value)),
@@ -42,6 +42,7 @@ function setup(inventory, context, startParam) {
   };
   if (inventory) state.inventory = inventory;
   if (context) state.context = context;
+  Object.assign(state, fixture.state);
   const document = {
     getElementById(id) { if (!nodes.has(id)) nodes.set(id,new Element()); return nodes.get(id); },
     createElement(tag) { return new Element(tag); }, querySelectorAll() { return []; }
@@ -50,6 +51,7 @@ function setup(inventory, context, startParam) {
     calls.push({path,options});
     if (options.method === "POST") {
       const body = JSON.parse(options.body);
+      if (path.endsWith("contacts/exchange")) return fixture.exchange(body, options.headers);
       if (path.endsWith("death/practice")) return {ok:true,json:async()=>({url:"/spy-app/game/#run=PRACTICE"})};
       if (path.endsWith("title")) {
         state.achievements.title_id = body.achievement_id;
@@ -60,6 +62,7 @@ function setup(inventory, context, startParam) {
       return {ok:true,json:async()=>({ok:true})};
     }
     // Mirror the backend: the selected chat follows the X-Spy-Chat header.
+    if (fixture.failReload && calls.length > 1) throw new Error("offline");
     const chosen = options.headers["X-Spy-Chat"];
     const snapshot = structuredClone(state);
     if (chosen && snapshot.context.chats) {
@@ -69,10 +72,73 @@ function setup(inventory, context, startParam) {
   };
   const webApp = {initData:"SIGNED",initDataUnsafe:{start_param:startParam},ready(){},expand(){}};
   vm.runInNewContext(fs.readFileSync("spy_game/webapp_static/app.js","utf8"), {
-    document,fetch,window:{Telegram:{WebApp:webApp},scrollTo(){},localStorage,location:{assign:url=>redirects.push(url)}},
+    document,fetch,window:{Telegram:{WebApp:webApp},scrollTo(){},localStorage,confirm:fixture.confirm,location:{assign:url=>redirects.push(url)}},
   });
   return {nodes,calls,storage,redirects};
 }
+
+test("the reserved squad stays visible when no agents are free", async () => {
+  const squad = [{id:"informant",name:"Осведомитель",amount:6,emoji:"I",tier:1}];
+  for (const agents of [[], squad]) for (const reserved_agents of [[], squad]) {
+    const {nodes} = setup(null, null, null, {state:{agents, reserved_agents}});
+    await flush();
+    const rows = nodes.get("agent-list").children;
+    assert.equal(rows.length, reserved_agents.length + 1);
+    if (reserved_agents.length) {
+      assert.match(rows[0].children[0].children[1].children[1].textContent, /На Смертельной операции/);
+      assert.equal(rows[0].children[1].textContent, "×6");
+    }
+    if (!agents.length) assert.match(rows.at(-1).textContent, /Доступных агентов нет/);
+    else assert.equal(rows.at(-1).children[1].textContent, "×6");
+  }
+});
+
+test("lost exchange reply survives reopening and chat switch; reloading is not a second order", async () => {
+  const first = "aaaaaaaaaaaaaaaa", second = "bbbbbbbbbbbbbbbb";
+  const context = {
+    can_mutate:true, chat_bound:true, network_enabled:true, activity_score:1,
+    chats:[{handle:first,selected:true,title:"A"}, {handle:second,selected:false,title:"B"}],
+  };
+  const reward = {name:"Агент", emoji:"A", amount:1};
+  const orders = [];
+  let confirmations = 0;
+  const fixture = {
+    storage:new Map(),
+    state:{contacts:[{id:"handler_tier2",name:"Обмен",npc_name:"Куратор",item_costs:[],agent_costs:[],reward}]},
+    confirm() { confirmations++; return true; },
+    exchange(body, headers) {
+      orders.push([body, headers["X-Spy-Chat"]]);
+      if (orders.length === 1) throw new Error("response lost");
+      return {ok:true, json:async()=>({ok:true,reward})};
+    },
+  };
+  let app = setup(null, context, null, fixture);
+  const button = () => app.nodes.get("contact-list").children.at(-1).children[1].children[0];
+  await flush();
+  button().fire();
+  await flush();
+  assert.match(button().textContent, /Повторить/);
+  app = setup(null, context, null, fixture);
+  await flush();
+  const select = app.nodes.get("chat-switcher");
+  await select.listeners.change({target:{value:second}});
+  assert.equal(button().textContent,"Обменять");
+  await select.listeners.change({target:{value:first}});
+  assert.match(button().textContent, /Повторить/);
+  fixture.failReload = true;
+  button().fire();
+  await flush();
+  assert.deepEqual(orders[1], orders[0]);
+  assert.equal(orders[1][1], first);
+  assert.equal(confirmations, 1);
+  assert.match(app.nodes.get("notice").textContent, /Получено:.*Не удалось обновить/);
+  assert.equal(button().textContent, "Обменять");
+  fixture.failReload = false;
+  button().fire();
+  await flush();
+  assert.equal(confirmations, 2);
+  assert.notEqual(orders[2][0].operation_id, orders[0][0].operation_id);
+});
 
 test("permanent practice starts with signed identity, no event and one request", async () => {
   const {nodes,calls,redirects} = setup(null, {chat_bound:true,network_enabled:false,can_mutate:true,active_event:false});
@@ -166,10 +232,10 @@ test("a /spy launch hint discards the remembered chat for the first load",async(
 });
 
 test("inventory distinguishes worn charges and fresh trade copies",async()=>{
-  const {nodes} = setup({slot_count:3,equipped:[{item_type:"wiretap",slot:1}],items:[
+  const {nodes,calls} = setup({slot_count:3,equipped:[{item_type:"wiretap",slot:1}],items:[
     {id:"wiretap",name:"Прослушка",emoji:"W",category:"equipment",amount:2,exchangeable_amount:1,
      uses_remaining:4,max_uses:5,effect:"Шанс 20% получить бонус."}
-  ]});
+  ]}, {chat_bound:true,network_enabled:true,can_mutate:true,active_event:false,activity_score:1,activity_profile:"balanced"});
   await flush();
   const card = nodes.get("inventory-list").children[0];
   const labels = card.children[0].children[1];
@@ -177,4 +243,8 @@ test("inventory distinguishes worn charges and fresh trade copies",async()=>{
   assert.match(labels.children[1].textContent,/для обмена ×1/);
   assert.match(labels.children[1].textContent,/нельзя обменять/);
   assert.match(card.children[1].children[0].textContent,/Снять/);
+  card.children[1].children[0].fire();
+  await flush();
+  const removal = calls.find(call => call.path.endsWith("equipment/unequip"));
+  assert.deepEqual(JSON.parse(removal.options.body), {slot:1,expected_item_type:"wiretap"});
 });

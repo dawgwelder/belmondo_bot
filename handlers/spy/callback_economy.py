@@ -266,22 +266,33 @@ async def handle_unequip(
     user = update.effective_user
     chat = update.effective_chat
     service = _service(context)
+    slot_text, _, expected_item_type = value.partition("_")
     try:
-        slot = int(value)
+        slot = int(slot_text)
     except ValueError:
         await query.answer("Некорректный слот.", show_alert=True)
+        return
+    if expected_item_type not in ITEM_TYPES:
+        # Older keyboards only carry a slot, so they cannot authorize removal.
+        await query.answer("Кнопка устарела. Проверьте снаряжение.", show_alert=True)
+        await _refresh_inventory(update, context, service)
         return
     result = await service.unequip_item(
         chat_id=chat.id,
         user_id=user.id,
         slot=slot,
+        expected_item_type=expected_item_type,
     )
     if result.status is EquipmentStatus.SUCCESS:
         await query.answer("Предмет снят. Оставшийся ресурс сохранён.", show_alert=True)
-        await _refresh_inventory(update, context, service)
-    else:
+    elif result.status is EquipmentStatus.NOT_EQUIPPED:
         await query.answer("Этот слот уже пуст.", show_alert=True)
-    return
+    elif result.status is EquipmentStatus.STALE:
+        await query.answer("Снаряжение изменилось. Проверьте новый список.", show_alert=True)
+    else:
+        await query.answer("Не удалось снять предмет.", show_alert=True)
+        return
+    await _refresh_inventory(update, context, service)
 
 
 async def handle_prestige(

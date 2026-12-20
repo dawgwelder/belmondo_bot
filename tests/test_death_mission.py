@@ -43,7 +43,7 @@ async def grant(service, user=1, holdings=None):
 async def event(service, chat=CHAT, message=100):
     result = await service.manual_spawn(chat, event_type="death_operation", now=NOW)
     assert result.event.config_id == "death_choice_v1"
-    await service.attach_message(result.event.event_id, message)
+    await service.attach_message(result.event.event_id, message, now=NOW)
     return result.event
 
 
@@ -805,8 +805,63 @@ async def test_telegram_entry_confirmation_and_all_in_result(service):
         query.id = key
         await spy_handlers.spy_callback(update, context)
     assert await counts(service) == {"reserve": 1, "settle": 1}
+    bot.edit_message_text.assert_not_awaited()
+    await publish_pending(service, bot)
     assert "@agent1" in bot.edit_message_text.call_args.kwargs["text"]
     assert "PRIVATE NAME" not in bot.edit_message_text.call_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_text_mission_preserves_html5_session_and_checks_specialist_owner_and_revision(service, monkeypatch):
+    await grant(service, holdings={"saboteur": 1})
+    token, started = await begin(service, monkeypatch)
+    state = engine.initial("win", "balanced", specialists=("saboteur",))
+    state.update(phase="boss", node=5, boss="train", checkpoint=True)
+    await service.database.transaction(
+        lambda c: c.execute("UPDATE death_mission_runs SET state_json=?", (json.dumps(state),)),
+        immediate=True,
+    )
+    event_id = await service.database.read(lambda c: c.execute("SELECT id FROM game_events").fetchone()[0])
+    server = SpyWebAppServer(
+        service, "123:test", SpyWebAppSettings(enabled=True, game_url="https://example.test/spy-app/game/")
+    )
+    request = SimpleNamespace(headers={"X-Spy-Game-Token": token})
+    context = SimpleNamespace(bot=SimpleNamespace(edit_message_text=AsyncMock()), bot_data={"spy_game": service})
+
+    async def press(data, key, user=1):
+        query = SimpleNamespace(
+            id=key, data=data, message=SimpleNamespace(message_id=100), answer=AsyncMock(), edit_message_text=AsyncMock()
+        )
+        update = SimpleNamespace(
+            callback_query=query,
+            effective_user=SimpleNamespace(id=user, username=f"agent{user}", full_name="PRIVATE"),
+            effective_chat=SimpleNamespace(id=CHAT),
+        )
+        await spy_handlers.spy_callback(update, context)
+        query.answer.assert_awaited_once()
+        return query
+
+    wrong = await press("spy:deathmenu:wrong", "wrong")
+    wrong.edit_message_text.assert_not_awaited()
+    opened = await press(f"spy:deathmenu:{event_id}", "open")
+    buttons = opened.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
+    data = next(b.callback_data for row in buttons for b in row if b.callback_data.endswith(".do_force:saboteur"))
+    assert (await server.game_state(request)).status == 200
+    for bad in (await press(data, "other", 2), await press(data + ":extra", "malformed")):
+        bad.edit_message_text.assert_not_awaited()
+        assert bad.answer.await_args.kwargs["show_alert"]
+    before = json.loads((await server.game_state(request)).text)
+    assert "run_id" not in before and before["revision"] == started.payload["revision"]
+    assert before["mission"]["support"]["saboteur"]
+    applied = await press(data, "owner")
+    applied.answer.assert_awaited_once_with()
+    after = json.loads((await server.game_state(request)).text)
+    assert after["revision"] == before["revision"] + 1
+    assert not after["mission"]["support"]["saboteur"]
+    for old in (data, data.replace("do_force:saboteur", "askextract")):
+        stale = await press(old, "stale")
+        assert "другом окне" in stale.answer.await_args.args[0]
+        assert json.loads((await server.game_state(request)).text) == after
 
 
 @pytest.mark.asyncio
@@ -906,3 +961,70 @@ def test_small_simulator_sample_reports_nodes_but_cannot_pass_gate():
     assert report["economic_gate"]["passed"] is False
     assert report["economic_gate"]["complete"] is False
     assert report["economic_gate"]["sufficient_samples"] is False
+
+
+@pytest.mark.asyncio
+async def test_mission_retry_after_persists_and_deleted_message_is_terminal(service, monkeypatch):
+    from telegram.error import BadRequest, RetryAfter
+    await begin(service, monkeypatch, mode="all_in")
+    bot = SimpleNamespace(edit_message_text=AsyncMock(side_effect=[
+        RetryAfter(120), BadRequest("Message to edit not found")
+    ]))
+    await publish_pending(service, bot)
+    restarted = SpyGameService(service.settings)
+    await restarted.initialize(now=NOW)
+    try:
+        read = lambda c: c.execute("SELECT * FROM death_mission_outbox").fetchone()
+        row = await restarted.database.read(read)
+        from time_utils import moscow_now
+        assert datetime.fromisoformat(row["next_attempt_at"]) > moscow_now() + timedelta(seconds=110)
+        await publish_pending(restarted, bot)
+        assert bot.edit_message_text.await_count == 1
+        await restarted.database.transaction(
+            lambda c: c.execute("UPDATE death_mission_outbox SET next_attempt_at=NULL"),
+            immediate=True,
+        )
+        await publish_pending(restarted, bot)
+        await publish_pending(restarted, bot)
+        row = await restarted.database.read(read)
+        assert row["unavailable_at"] and not row["delivered_at"]
+        assert row["attempts"] == bot.edit_message_text.await_count == 2
+        assert await counts(restarted) == {"reserve": 1, "settle": 1}
+    finally:
+        await restarted.close()
+
+
+@pytest.mark.asyncio
+async def test_http_action_while_other_mission_delivery_is_blocked(service, monkeypatch):
+    await begin(service, monkeypatch, mode="all_in")
+    await event(service, chat=CHAT - 1, message=101)
+    await grant(service, user=2)
+    state = await launch(service, user=2, chat=CHAT - 1, message=101)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked(**kwargs):
+        started.set()
+        await release.wait()
+
+    bot = SimpleNamespace(edit_message_text=blocked)
+    worker = asyncio.create_task(publish_pending(service, bot))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        server = SpyWebAppServer(
+            service, "123:test",
+            SpyWebAppSettings(enabled=True, game_url="https://example.test/spy-app/game/"),
+            bot=bot,
+        )
+        request = SimpleNamespace(
+            headers={"X-Spy-Game-Token": state.launch_token}, match_info={"action": "arm"},
+            json=AsyncMock(return_value={
+                "revision": 0, "operation_id": "http1",
+                "choice": {"mode": "mission", "bonus": "none"},
+            }),
+        )
+        response = await asyncio.wait_for(server.game_death_action(request), 2)
+        assert json.loads(response.text)["status"] == "armed"
+        assert not worker.done()
+    finally:
+        release.set()
+        await worker

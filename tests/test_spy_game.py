@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from time_utils import MOSCOW
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from telegram.error import TimedOut
 
 import handlers.spy_game as spy_handlers
 from handlers.spy import transport as spy_transport
@@ -206,7 +208,7 @@ async def test_director_history_ignores_unpublished_events_and_orders_timestamp_
         for index, event_type in enumerate(("recruitment", "dead_drop", "handler")):
             result = await spawn_event(service, event_type)
             if index < 2:
-                await service.attach_message(result.event.event_id, 100 + index)
+                await service.attach_message(result.event.event_id, 100 + index, now=NOW)
             await service.database.transaction(
                 lambda c: c.execute(
                     "UPDATE game_events SET status='expired' WHERE id=?",
@@ -243,6 +245,9 @@ async def test_fresh_activity_peak_spawns_in_the_same_tick(tmp_path):
         status = await service.get_chat_status(CHAT_ID)
         assert status.next_event_at is None
         assert status.active_event_id == first_tick.spawned[0].event_id
+        assert status.activity_score == 2
+        assert await service.attach_message(first_tick.spawned[0].event_id, 10, now=NOW)
+        status = await service.get_chat_status(CHAT_ID)
         assert status.activity_score == pytest.approx(0.9)
     finally:
         await service.close()
@@ -943,6 +948,127 @@ async def test_dead_drop_item_failure_rolls_back_event_and_user(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lost_alert", [False, True])
+async def test_death_operation_needs_separate_telegram_button(tmp_path, lost_alert):
+    service = SpyGameService(settings(tmp_path), rng=FixedRandom(100))
+    await service.initialize()
+    try:
+        await service.enable_chat(CHAT_ID)
+        await grant_agents(service, 1, {"informant": 10})
+        event = (
+            await service.manual_spawn(CHAT_ID, event_type="death_operation")
+        ).event
+        await service.attach_message(event.event_id, 900)
+        bot = SimpleNamespace(
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=901)),
+            edit_message_text=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(),
+        )
+        context = SimpleNamespace(bot_data={"spy_game": service}, bot=bot)
+        query = SimpleNamespace(
+            data=f"spy:death:{event.event_id}",
+            id="preview",
+            answer=AsyncMock(),
+            message=SimpleNamespace(message_id=900),
+            edit_message_text=AsyncMock(),
+            edit_message_reply_markup=AsyncMock(),
+        )
+        update = SimpleNamespace(
+            callback_query=query,
+            effective_chat=SimpleNamespace(id=CHAT_ID),
+            effective_user=SimpleNamespace(
+                id=1, username="u1", full_name="Private Name"
+            ),
+        )
+        if lost_alert:
+            query.answer.side_effect = TimedOut()
+            await spy_handlers.spy_callback(update, context)
+            bot.send_message.assert_not_awaited()
+            query.id, query.answer = "retry", AsyncMock()
+        else:
+            await spy_handlers.spy_callback(update, context)
+        await spy_handlers.spy_callback(update, context)
+        assert sum(a.amount for a in await service.get_agents(1)) == 10
+        bot.send_message.assert_awaited_once()
+        warning = bot.send_message.await_args.kwargs
+        assert "Private Name" not in warning["text"]
+        button = warning["reply_markup"].inline_keyboard[0][0]
+        assert button.callback_data.startswith(f"spy:deathconfirm:{event.event_id}.")
+        assert len(button.callback_data.encode()) <= 64
+        query.id, query.data, query.message.message_id = (
+            "confirm",
+            button.callback_data,
+            901,
+        )
+        query.answer.side_effect = [TimedOut(), None]
+        await spy_handlers.spy_callback(update, context)
+        await spy_handlers.spy_callback(update, context)
+        assert await service.get_agents(1) == ()
+        bot.edit_message_text.assert_awaited_once()
+        assert bot.edit_message_text.await_args.kwargs["message_id"] == 900
+        query.edit_message_text.assert_awaited_once()
+        bot.send_message.assert_awaited_once()
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_death_operation_rejects_stale_and_foreign_confirmations(tmp_path):
+    service = await initialized_service(tmp_path, lifetime=180)
+    try:
+        event = (
+            await service.manual_spawn(CHAT_ID, event_type="death_operation", now=NOW)
+        ).event
+        for uid in (1, 2):
+            await grant_agents(service, uid, {"informant": 10})
+
+        async def click(request_id, token=None, *, user=1, seconds=0):
+            return await service.run_death_operation(
+                event_id=event.event_id,
+                chat_id=CHAT_ID,
+                user_id=user,
+                username=None,
+                display_name="Agent",
+                request_id=request_id,
+                action="deathconfirm" if token else "death",
+                confirmation_token=token,
+                now=NOW + timedelta(seconds=seconds),
+            )
+
+        first = await click("first")
+        # A pre-upgrade row contains a stake and deadline but no token.
+        await service.database.transaction(
+            lambda c: c.execute(
+                "UPDATE event_participants SET payload_json="
+                "json_remove(payload_json, '$.confirmation_token')"
+            ),
+            immediate=True,
+        )
+        stale = DeathOperationStatus.STALE_CONFIRMATION
+        assert (await click("legacy", first.confirmation_token)).status is stale
+        preview = await click("preview")
+        assert preview.status is DeathOperationStatus.CONFIRMATION_REQUIRED
+        token = preview.confirmation_token
+        assert (await click("preview", token)).status is stale
+        await click("second-player", user=2)
+        assert (await click("other", token, user=2)).status is stale
+        newer = await click("newer")
+        assert (await click("superseded", token)).status is stale
+        assert (
+            await click("late", newer.confirmation_token, seconds=60)
+        ).status is stale
+        renewed = await click("renew", seconds=61)
+        await grant_agents(service, 1, {"informant": 9, "courier": 1})
+        assert (
+            await click("changed", renewed.confirmation_token, seconds=62)
+        ).status is stale
+        for uid in (1, 2):
+            assert sum(a.amount for a in await service.get_agents(uid)) == 10
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_death_operation_requires_confirmation_and_doubles_stake_on_success(
     tmp_path,
 ):
@@ -983,7 +1109,9 @@ async def test_death_operation_requires_confirmation_and_doubles_stake_on_succes
 
         result = await service.run_death_operation(
             event_id=event.event_id,
-            action="death",
+            action="deathconfirm",
+            request_id="confirm",
+            confirmation_token=confirmation.confirmation_token,
             chat_id=CHAT_ID,
             user_id=1,
             username="agent",
@@ -1006,14 +1134,16 @@ async def test_death_operation_requires_confirmation_and_doubles_stake_on_succes
 
         duplicate = await service.run_death_operation(
             event_id=event.event_id,
-            action="death",
+            action="deathconfirm",
+            request_id="confirm",
+            confirmation_token=confirmation.confirmation_token,
             chat_id=CHAT_ID,
             user_id=1,
             username="agent",
             display_name="Agent",
             now=NOW + timedelta(seconds=3),
         )
-        assert duplicate.status is DeathOperationStatus.ALREADY_RESOLVED
+        assert duplicate == replace(result, replayed=True)
         history_count = await service.database.read(
             lambda connection: connection.execute(
                 "SELECT COUNT(*) FROM event_history WHERE event_id = ?",
@@ -1040,16 +1170,26 @@ async def test_death_operation_failure_loses_all_agents(tmp_path):
                 now=NOW,
             )
         ).event
-        for offset in (1, 2):
-            result = await service.run_death_operation(
-                event_id=event.event_id,
-                action="death",
-                chat_id=CHAT_ID,
-                user_id=1,
-                username=None,
-                display_name="Agent",
-                now=NOW + timedelta(seconds=offset),
-            )
+        player = dict(
+            event_id=event.event_id,
+            chat_id=CHAT_ID,
+            user_id=1,
+            username=None,
+            display_name="Agent",
+        )
+        preview = await service.run_death_operation(
+            **player,
+            action="death",
+            request_id="preview",
+            now=NOW,
+        )
+        result = await service.run_death_operation(
+            **player,
+            action="deathconfirm",
+            request_id="confirm",
+            confirmation_token=preview.confirmation_token,
+            now=NOW + timedelta(seconds=2),
+        )
         assert result.status is DeathOperationStatus.LOST
         assert result.rewards == ()
         assert await service.get_agents(1) == ()
@@ -1078,7 +1218,7 @@ async def test_death_operation_confirmation_survives_restart(tmp_path):
             now=NOW,
         )
     ).event
-    await first.attach_message(event.event_id, 99)
+    await first.attach_message(event.event_id, 99, now=NOW)
     pending = await first.run_death_operation(
         event_id=event.event_id,
         action="death",
@@ -1096,7 +1236,9 @@ async def test_death_operation_confirmation_survives_restart(tmp_path):
     try:
         result = await second.run_death_operation(
             event_id=event.event_id,
-            action="death",
+            action="deathconfirm",
+            request_id="confirm",
+            confirmation_token=pending.confirmation_token,
             chat_id=CHAT_ID,
             user_id=1,
             username=None,
@@ -1163,7 +1305,9 @@ async def test_death_operation_needs_agents_and_rolls_back_failed_resolution(tmp
         with pytest.raises(Exception, match="test death operation failure"):
             await service.run_death_operation(
                 event_id=event.event_id,
-                action="death",
+                action="deathconfirm",
+                request_id="confirm",
+                confirmation_token=confirmation.confirmation_token,
                 chat_id=CHAT_ID,
                 user_id=1,
                 username=None,
@@ -1511,7 +1655,7 @@ async def test_legacy_npc_event_without_bonus_field_survives_restart(tmp_path):
     await first.initialize(now=NOW)
     await first.enable_chat(CHAT_ID, now=NOW)
     event = (await first.manual_spawn(CHAT_ID, event_type="npc", now=NOW)).event
-    await first.attach_message(event.event_id, 901)
+    await first.attach_message(event.event_id, 901, now=NOW)
     await grant_agents(first, 1, {"informant": 20})
     try:
         payload = await first.database.read(
@@ -1897,7 +2041,9 @@ async def test_equipment_slots_and_wiretap_modify_recruitment_reward(tmp_path):
         assert (radio.status, radio.slot) == (EquipmentStatus.SUCCESS, 2)
         assert full.status is EquipmentStatus.NO_FREE_SLOT
 
-        removed = await service.unequip_item(chat_id=CHAT_ID, user_id=1, slot=1)
+        removed = await service.unequip_item(
+            chat_id=CHAT_ID, user_id=1, slot=1, expected_item_type="fake_passport"
+        )
         wiretap = await service.equip_item(
             chat_id=CHAT_ID, user_id=1, item_type="wiretap"
         )
@@ -2072,7 +2218,7 @@ async def test_migrations_are_idempotent_and_progress_survives_restart(tmp_path)
                 "SELECT COUNT(*) FROM schema_migrations"
             ).fetchone()[0]
         )
-        assert migration_count == 22
+        assert migration_count == len(list((Path(__file__).parents[1] / "spy_game/migrations").glob("[0-9][0-9][0-9]_*.sql")))
     finally:
         await second.close()
 
@@ -2186,7 +2332,7 @@ async def test_existing_version_one_database_upgrades_to_current_schema(tmp_path
             )
         )
         assert state == (
-            list(range(1, 23)),
+            sorted(int(item.name[:3]) for item in (Path(__file__).parents[1] / "spy_game/migrations").glob("[0-9][0-9][0-9]_*.sql")),
             "economy_history",
             "user_items",
             "equipped_items",
@@ -2260,10 +2406,44 @@ async def test_group_activity_persists_chat_membership_on_tick(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_tick_keeps_committed_results_after_one_chat_fails(tmp_path):
+    config = replace(settings(tmp_path), allowed_chat_ids=frozenset({-4, -3, -2, -1}))
+    service = SpyGameService(config, rng=FixedRandom())
+    await service.initialize(now=NOW)
+    try:
+        await service.enable_chat(-4, now=NOW)
+        old = (await service.manual_spawn(-4, event_type="recruitment", now=NOW)).event
+        await service.attach_message(old.event_id, 900, now=NOW)
+        later = NOW + timedelta(minutes=2)
+        for chat in (-3, -2, -1):
+            await service.enable_chat(chat, now=later)
+            for user in range(1, 7):
+                await service.record_activity(chat, user, now=later)
+        await service.database.transaction(
+            lambda c: c.execute(
+                """
+                CREATE TRIGGER reject_second BEFORE INSERT ON game_events
+                WHEN NEW.chat_id=-2 BEGIN SELECT RAISE(ABORT, 'second chat'); END
+            """
+            ),
+            immediate=True,
+        )
+        result = await service.tick(now=later)
+        assert [e.chat_id for e in result.spawned] == [-3, -1]
+        assert [e.event_id for e in result.expired] == [old.event_id]
+        assert await service.activity.drain_touches() == {}
+        score = (await service.get_chat_status(-3)).activity_score
+        await service.tick(now=later + timedelta(seconds=30))
+        assert (await service.get_chat_status(-3)).activity_score <= score
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_membership_touches_are_restored_when_tick_fails(tmp_path):
     service = await initialized_service(tmp_path)
     try:
-        await service.touch_member(CHAT_ID, 1, now=NOW, title="Beta")
+        await service.record_activity(CHAT_ID, 1, now=NOW, title="Beta")
         original = service.repository.scheduling.prepare_tick
 
         def explode(*args, **kwargs):
@@ -2278,6 +2458,7 @@ async def test_membership_touches_are_restored_when_tick_fails(tmp_path):
         await service.tick(now=NOW + timedelta(seconds=60))
         chats = await service.member_chats(1)
         assert [(chat.chat_id, chat.title) for chat in chats] == [(CHAT_ID, "Beta")]
+        assert (await service.get_chat_status(CHAT_ID)).activity_score == 1
     finally:
         await service.close()
 
@@ -2394,7 +2575,7 @@ async def test_restart_reports_expired_message_for_keyboard_cleanup(tmp_path):
     await first.initialize(now=NOW)
     await first.enable_chat(CHAT_ID, now=NOW)
     spawned = await first.manual_spawn(CHAT_ID, now=NOW)
-    await first.attach_message(spawned.event.event_id, 777)
+    await first.attach_message(spawned.event.event_id, 777, now=NOW)
     await first.close()
 
     second = SpyGameService(config, rng=FixedRandom())
@@ -2412,12 +2593,18 @@ async def test_restart_reports_expired_message_for_keyboard_cleanup(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_restart_cancels_event_that_was_never_published(tmp_path):
+async def test_restart_cancels_legacy_unpublished_event_without_a_queue_record(tmp_path):
     config = settings(tmp_path)
     first = SpyGameService(config, rng=FixedRandom())
     await first.initialize(now=NOW)
     await first.enable_chat(CHAT_ID, now=NOW)
     spawned = await first.manual_spawn(CHAT_ID, now=NOW)
+    await first.database.transaction(
+        lambda c: c.execute(
+            "DELETE FROM event_delivery WHERE event_id=?", (spawned.event.event_id,)
+        ),
+        immediate=True,
+    )
     await first.close()
 
     second = SpyGameService(config, rng=FixedRandom())
@@ -2443,7 +2630,7 @@ async def test_restart_cancels_invalid_persisted_event_payload(tmp_path):
     await first.initialize(now=NOW)
     await first.enable_chat(CHAT_ID, now=NOW)
     spawned = await first.manual_spawn(CHAT_ID, now=NOW)
-    await first.attach_message(spawned.event.event_id, 778)
+    await first.attach_message(spawned.event.event_id, 778, now=NOW)
     await first.database.transaction(
         lambda connection: connection.execute(
             "UPDATE game_events SET payload_json = '{}' WHERE id = ?",
@@ -2871,7 +3058,7 @@ async def test_spy_admin_activity_switches_profile_and_reports_settings(tmp_path
 async def test_html5_intercept_failed_run_leaves_event_for_next_agent(tmp_path):
     service = await initialized_service(tmp_path)
     event = (await service.manual_spawn(CHAT_ID, event_type="intercept", now=NOW)).event
-    await service.attach_message(event.event_id, 701)
+    await service.attach_message(event.event_id, 701, now=NOW)
     try:
         first = await service.start_intercept_game(
             chat_id=CHAT_ID,
@@ -2950,7 +3137,7 @@ async def test_html5_intercept_failed_run_leaves_event_for_next_agent(tmp_path):
 async def test_html5_intercept_concurrent_winners_credit_only_one_agent(tmp_path):
     service = await initialized_service(tmp_path)
     event = (await service.manual_spawn(CHAT_ID, event_type="intercept", now=NOW)).event
-    await service.attach_message(event.event_id, 704)
+    await service.attach_message(event.event_id, 704, now=NOW)
     try:
         runs = []
         for user_id in (11, 12):
@@ -3004,7 +3191,7 @@ async def test_html5_intercept_launch_token_survives_restart(tmp_path):
     await first.initialize(now=NOW)
     await first.enable_chat(CHAT_ID, now=NOW)
     event = (await first.manual_spawn(CHAT_ID, event_type="intercept", now=NOW)).event
-    await first.attach_message(event.event_id, 705)
+    await first.attach_message(event.event_id, 705, now=NOW)
     run = await first.start_intercept_game(
         chat_id=CHAT_ID,
         message_id=705,
@@ -3038,7 +3225,7 @@ async def test_html5_intercept_launch_token_survives_restart(tmp_path):
 async def test_html5_dead_drop_feedback_is_persisted_and_win_is_idempotent(tmp_path):
     service = await initialized_service(tmp_path, lifetime=120)
     event = (await service.manual_spawn(CHAT_ID, event_type="dead_drop", now=NOW)).event
-    await service.attach_message(event.event_id, 710)
+    await service.attach_message(event.event_id, 710, now=NOW)
     try:
         run = await service.start_dead_drop_game(
             chat_id=CHAT_ID,
@@ -3113,7 +3300,7 @@ async def test_html5_dead_drop_has_unlimited_attempts_until_five_minute_timeout(
 ):
     service = await initialized_service(tmp_path, lifetime=120)
     event = (await service.manual_spawn(CHAT_ID, event_type="dead_drop", now=NOW)).event
-    await service.attach_message(event.event_id, 711)
+    await service.attach_message(event.event_id, 711, now=NOW)
     try:
         run = await service.start_dead_drop_game(
             chat_id=CHAT_ID,
@@ -3165,7 +3352,7 @@ async def test_html5_dead_drop_has_unlimited_attempts_until_five_minute_timeout(
 async def test_html5_dead_drop_concurrent_solutions_credit_one_agent(tmp_path):
     service = await initialized_service(tmp_path, lifetime=120)
     event = (await service.manual_spawn(CHAT_ID, event_type="dead_drop", now=NOW)).event
-    await service.attach_message(event.event_id, 712)
+    await service.attach_message(event.event_id, 712, now=NOW)
     try:
         runs = [
             await service.start_dead_drop_game(
@@ -3210,7 +3397,7 @@ async def test_html5_dead_drop_run_survives_service_restart(tmp_path):
     await first.initialize(now=NOW)
     await first.enable_chat(CHAT_ID, now=NOW)
     event = (await first.manual_spawn(CHAT_ID, event_type="dead_drop", now=NOW)).event
-    await first.attach_message(event.event_id, 716)
+    await first.attach_message(event.event_id, 716, now=NOW)
     run = await first.start_dead_drop_game(
         chat_id=CHAT_ID,
         message_id=716,
@@ -3267,7 +3454,7 @@ async def test_find_mole_wrong_answer_is_personal_and_win_is_atomic(tmp_path):
         immediate=True,
     )
     event = (await service.manual_spawn(CHAT_ID, event_type="find_mole", now=NOW)).event
-    await service.attach_message(event.event_id, 720)
+    await service.attach_message(event.event_id, 720, now=NOW)
     try:
         public_case, solution = await service.database.read(
             lambda connection: connection.execute(
@@ -3399,7 +3586,7 @@ async def test_find_mole_win_after_stage_three_keeps_story_progress(tmp_path):
         immediate=True,
     )
     event = (await service.manual_spawn(CHAT_ID, event_type="find_mole", now=NOW)).event
-    await service.attach_message(event.event_id, 727)
+    await service.attach_message(event.event_id, 727, now=NOW)
     solution = await service.database.read(
         lambda connection: connection.execute(
             "SELECT solution_suspect_id FROM find_mole_cases WHERE event_id = ?",
@@ -3433,7 +3620,7 @@ async def test_find_mole_win_after_stage_three_keeps_story_progress(tmp_path):
 async def test_find_mole_concurrent_correct_answers_reward_one_winner(tmp_path):
     service = await initialized_service(tmp_path, html5_mole=True)
     event = (await service.manual_spawn(CHAT_ID, event_type="find_mole", now=NOW)).event
-    await service.attach_message(event.event_id, 721)
+    await service.attach_message(event.event_id, 721, now=NOW)
     solution = await service.database.read(
         lambda connection: connection.execute(
             "SELECT solution_suspect_id FROM find_mole_cases WHERE event_id = ?",
@@ -3487,7 +3674,7 @@ async def test_find_mole_concurrent_correct_answers_reward_one_winner(tmp_path):
 async def test_find_mole_reward_failure_rolls_back_event_and_inventory(tmp_path):
     service = await initialized_service(tmp_path, html5_mole=True)
     event = (await service.manual_spawn(CHAT_ID, event_type="find_mole", now=NOW)).event
-    await service.attach_message(event.event_id, 722)
+    await service.attach_message(event.event_id, 722, now=NOW)
     solution = await service.database.read(
         lambda connection: connection.execute(
             "SELECT solution_suspect_id FROM find_mole_cases WHERE event_id = ?",
@@ -3544,7 +3731,7 @@ async def test_find_mole_session_survives_service_restart(tmp_path):
     await first.initialize(now=NOW)
     await first.enable_chat(CHAT_ID, now=NOW)
     event = (await first.manual_spawn(CHAT_ID, event_type="find_mole", now=NOW)).event
-    await first.attach_message(event.event_id, 725)
+    await first.attach_message(event.event_id, 725, now=NOW)
     run = await first.start_find_mole_game(
         chat_id=CHAT_ID,
         message_id=725,
@@ -3576,7 +3763,7 @@ async def test_find_mole_inline_fallback_uses_same_resolver_when_html5_is_off(
 ):
     service = await initialized_service(tmp_path)
     event = (await service.manual_spawn(CHAT_ID, event_type="find_mole", now=NOW)).event
-    await service.attach_message(event.event_id, 726)
+    await service.attach_message(event.event_id, 726, now=NOW)
     public_case, solution = await service.database.read(
         lambda connection: connection.execute(
             "SELECT public_case_json, solution_suspect_id "
@@ -3797,7 +3984,7 @@ async def test_spies_game_callback_returns_user_bound_launch_url(tmp_path):
     event = (
         await service.manual_spawn(CHAT_ID, event_type="intercept", now=current)
     ).event
-    await service.attach_message(event.event_id, 703)
+    await service.attach_message(event.event_id, 703, now=NOW)
     answer = AsyncMock()
     query = SimpleNamespace(
         message=SimpleNamespace(message_id=703),
@@ -3836,7 +4023,7 @@ async def test_spies_game_callback_launches_dead_drop_from_telegram_message(tmp_
     event = (
         await service.manual_spawn(CHAT_ID, event_type="dead_drop", now=current)
     ).event
-    await service.attach_message(event.event_id, 715)
+    await service.attach_message(event.event_id, 715, now=NOW)
     answer = AsyncMock()
     query = SimpleNamespace(
         message=SimpleNamespace(message_id=715),

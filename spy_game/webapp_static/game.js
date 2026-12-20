@@ -25,6 +25,7 @@
   let digits = [];
   let finished = false;
   let timerId = null;
+  let checkingTime = false;
   let selectedSuspect = null;
   let accusationKey = null;
 
@@ -47,7 +48,9 @@
     });
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(text || `Ошибка ${response.status}`);
+      const error = new Error(text || `Ошибка ${response.status}`);
+      error.status = response.status;
+      throw error;
     }
     return response.json();
   }
@@ -318,31 +321,29 @@
     timerId = null;
   }
 
-  async function expireSession() {
-    if (finished) return;
-    if (state.game_type === "intercept") {
-      await submitIntercept();
-      return;
-    }
-    finished = true;
-    stopTimer();
+  async function checkDeadline() {
+    if (finished || checkingTime || timerId === null) return;
+    checkingTime = true;
     try {
-      state = await api("state");
-      if (state.status === "ready") {
-        finished = false;
-        timerId = window.setTimeout(expireSession, 1000);
-        return;
-      }
+      const latest = await api("state");
+      if (finished) return;
+      if (latest.status === "ready") return startTimer(latest.remaining_ms);
+      state = latest;
+      finished = true;
+      stopTimer();
       renderResult();
     } catch (error) {
-      renderError(error.message);
+      if (!finished) renderError(error.message);
+    } finally {
+      checkingTime = false;
     }
   }
 
-  function startTimer() {
-    const expiresAt = Date.parse(state.expires_at);
+  function startTimer(remainingMs) {
+    stopTimer();
+    const deadline = performance.now() + remainingMs;
     const tick = () => {
-      const remaining = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      const remaining = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
       if (state.game_type === "dead_drop" || state.game_type === "find_mole") {
         const minutes = Math.floor(remaining / 60);
         const seconds = String(remaining % 60).padStart(2, "0");
@@ -350,11 +351,15 @@
       } else {
         $("timer").textContent = `${remaining}с`;
       }
-      if (remaining <= 0) expireSession();
+      if (remaining <= 0) checkDeadline();
     };
-    tick();
     timerId = window.setInterval(tick, 250);
+    tick();
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkDeadline();
+  });
 
   lockButton.addEventListener("click", () => {
     if (finished || lockButton.disabled) return;
@@ -370,7 +375,7 @@
         : "Только помехи";
     round += 1;
     if (round >= state.targets.length) {
-      window.setTimeout(submitIntercept, 450);
+      submitIntercept();
     } else {
       window.setTimeout(prepareRound, 450);
     }
@@ -436,7 +441,7 @@
         show("intercept-mission");
         prepareRound();
       }
-      startTimer();
+      startTimer(state.remaining_ms);
     } catch (error) {
       renderError(error.message);
     }

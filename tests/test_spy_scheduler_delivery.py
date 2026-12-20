@@ -152,6 +152,7 @@ async def test_disabled_app_schedules_cleanup_for_unexpired_duel(tmp_path, monke
     monkeypatch.setattr(app.SpySettings, "from_env", lambda mode: config)
     monkeypatch.setattr(app.SpyWebAppSettings, "from_env", lambda: SimpleNamespace(enabled=False))
     monkeypatch.setattr(app, "build_narrator", Mock())
+    monkeypatch.setattr(app, "load_config", Mock())
     monkeypatch.setattr(app, "load_tarot_deck", lambda: [])
     monkeypatch.setattr(app, "close_horoscope_http_client", AsyncMock())
     application = SimpleNamespace(
@@ -182,7 +183,8 @@ async def test_disabled_app_schedules_cleanup_for_unexpired_duel(tmp_path, monke
         assert await service.database.read(lambda c: c.execute("SELECT COUNT(*) FROM game_events").fetchone()[0]) == 0
         raise KeyboardInterrupt
 
-    application.updater = SimpleNamespace(start_polling=start_polling, stop=AsyncMock())
+    application.running = True
+    application.updater = SimpleNamespace(start_polling=start_polling, stop=AsyncMock(), running=False)
 
     class Builder:
         def build(self):

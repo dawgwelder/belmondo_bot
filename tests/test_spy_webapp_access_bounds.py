@@ -125,7 +125,7 @@ async def test_saved_html5_session_cannot_mutate_after_allowlist_revocation(tmp_
                 immediate=True,
             )
         event = (await service.manual_spawn(chat_id, event_type=game_type, now=now)).event
-        await service.attach_message(event.event_id, 77)
+        await service.attach_message(event.event_id, 77, now=now)
         run = await getattr(service, f"start_{game_type}_game")(
             chat_id=chat_id,
             message_id=77,

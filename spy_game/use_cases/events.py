@@ -131,16 +131,20 @@ class EventsUseCases(UseCases):
         user_id: int,
         username: str | None,
         display_name: str | None,
+        request_id: str | None = None,
+        confirmation_token: str | None = None,
         now: datetime | None = None,
     ) -> DeathOperationResult:
-        if action != "death":
+        if not (
+            (action == "death" and confirmation_token is None)
+            or (action == "deathconfirm" and confirmation_token and request_id)
+        ):
             return DeathOperationResult(
                 DeathOperationStatus.INVALID_ACTION,
                 event_id,
             )
         if not self.chat_is_available(chat_id):
             return DeathOperationResult(DeathOperationStatus.DISABLED, event_id)
-        current = now or moscow_now()
         return await self.database.transaction(
             lambda connection: self.repository.death_operation.run_death_operation(
                 connection,
@@ -149,7 +153,9 @@ class EventsUseCases(UseCases):
                 user_id,
                 username,
                 display_name,
-                current,
+                now or moscow_now(),
+                request_id=request_id,
+                confirmation_token=confirmation_token,
             ),
             immediate=True,
         )

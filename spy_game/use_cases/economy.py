@@ -182,6 +182,7 @@ class EconomyUseCases(UseCases):
         chat_id: int,
         user_id: int,
         slot: int,
+        expected_item_type: str,
     ) -> EquipmentResult:
         if not self.chat_is_available(chat_id):
             return EquipmentResult(EquipmentStatus.DISABLED, slot=slot)
@@ -191,6 +192,7 @@ class EconomyUseCases(UseCases):
                 chat_id,
                 user_id,
                 slot,
+                expected_item_type,
             ),
             immediate=True,
         )

@@ -123,6 +123,25 @@ function percentageMove(roll = 25, status = "in_run") {
   return { before, after, check };
 }
 
+for (const stage of ["poll", "move", "refresh"]) {
+  test(`expired session during ${stage} stops polling and directs the player back to Telegram`, async () => {
+    const calls = [];
+    const { before, after } = percentageMove();
+    const ui = setup(async (path) => {
+      calls.push(path);
+      if (stage === "refresh" && path === "death/action") return after;
+      throw Object.assign(new Error("expired"), { status: 401 });
+    }, before);
+    if (stage === "poll") await ui.runPoll();
+    else await ui.buttons().find(b => b.dataset.action === "rush").fire("click");
+    await flush();
+    assert.match(text(ui.root()), /заново из Telegram/);
+    assert.equal(ui.buttons().length, 0);
+    await ui.runPoll();
+    assert.deepEqual(calls, stage === "poll" ? ["state"] : stage === "move" ? ["death/action"] : ["death/action", "state"]);
+  });
+}
+
 for (const roll of [1, 50, 51, 100]) {
   test(`percentage ${roll}/100 reveals the saved branch before updating resources`, async () => {
     const { before, after, check } = percentageMove(roll);

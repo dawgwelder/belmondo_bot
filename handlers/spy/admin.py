@@ -12,7 +12,7 @@ from time_utils import MOSCOW
 from .constants import ACTIVITY_PROFILE_ALIASES, ACTIVITY_PROFILE_LABELS
 from .context import _service
 from .menu_views import build_status_blocks
-from .publication import publish_spy_event
+from .publication import publish_and_attach
 from .transport import _remove_event_keyboard, _send_rich
 
 
@@ -64,23 +64,18 @@ async def spy_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         result = await service.manual_spawn(chat_id, event_type=event_type)
         if result.event is not None:
             try:
-                message_id = await publish_spy_event(context, result.event)
-                await service.attach_message(result.event.event_id, message_id)
-                logger.info(
-                    "spy_event_created event_id=%s chat_id=%s event_type=%s "
-                    "expires_at=%s",
-                    result.event.event_id,
-                    result.event.chat_id,
-                    result.event.event_type,
-                    result.event.expires_at.isoformat(),
-                )
+                attached = await publish_and_attach(context, service, result.event)
             except Exception:
                 logger.exception(
                     "spy_game: manual publication failed event_id=%s",
                     result.event.event_id,
                 )
-                await service.cancel_publication(result.event.event_id)
-                result = type(result)(False, "Не удалось опубликовать событие.")
+                attached = False
+            if not attached:
+                await update.effective_message.reply_text(
+                    "Публикация события пока не подтверждена."
+                )
+                return
     elif action == "activity":
         if len(context.args) > 1:
             requested = ACTIVITY_PROFILE_ALIASES.get(context.args[1].lower())

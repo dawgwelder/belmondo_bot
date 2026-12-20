@@ -876,3 +876,33 @@ async def test_html5_find_mole_api_hides_solution_and_announces_once(tmp_path):
         assert bot.edit_message_text.await_args.kwargs["reply_markup"] is None
     finally:
         await service.close()
+
+
+@pytest.mark.asyncio
+async def test_unequip_requires_matching_slot_and_item_type(tmp_path):
+    service = SpyGameService(game_settings(tmp_path))
+    await service.initialize()
+    try:
+        await service.enable_chat(CHAT_ID)
+        await service.get_profile(user_id=USER_ID, username="bond", display_name="Bond")
+        await join(service)
+        await service.database.transaction(
+            lambda connection: connection.executemany(
+                "INSERT INTO user_items(user_id, item_type, amount) VALUES (?, ?, 1)",
+                [(USER_ID, "wiretap"), (USER_ID, "radio")],
+            ),
+            immediate=True,
+        )
+        server = SpyWebAppServer(service, BOT_TOKEN, web_settings())
+        headers = {"X-Telegram-Init-Data": make_init_data()}
+        await server.equip(request(headers, {"item_type": "wiretap"}))
+        first = {"slot": 1, "expected_item_type": "wiretap"}
+        assert json.loads((await server.unequip(request(headers, first))).text)["ok"]
+        await server.equip(request(headers, {"item_type": "radio"}))
+
+        for stale in (first, {"slot": 1}):
+            response = await server.unequip(request(headers, stale))
+            assert json.loads(response.text) == {"ok": False, "status": "stale"}
+            assert [x.item_type for x in (await service.get_inventory(USER_ID)).equipped] == ["radio"]
+    finally:
+        await service.close()

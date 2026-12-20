@@ -6,14 +6,16 @@ transaction boundaries, persistence/ owns SQL operations.
 """
 from __future__ import annotations
 
+import logging
 import random
-from datetime import datetime
+from datetime import datetime, timedelta
+from time_utils import moscow_iso
 from .activity import ActivityTracker, MemberTouch
 from .database import SQLiteDatabase
 from .director import GameDirector, build_director
 from .duels import SpyDuelRepository
 from .mole_generator import MoleCaseGenerator
-from .models import AdminResult, ChatMembership, ChatStatus, TickResult
+from .models import AdminResult, ChatMembership, ChatStatus, DashboardSnapshot, TickResult
 from .repositories import SpyRepository
 from .rewards import RewardResolver
 from .scheduler import ActivityPolicy, ActivityTriggerSettings, RandomSource
@@ -27,6 +29,9 @@ from .use_cases.economy import EconomyUseCases
 from .use_cases.slots import SlotsUseCases
 from .use_cases.achievements import AchievementsUseCases
 from .persistence.achievements import AchievementsRepository
+from .persistence import delivery
+
+logger = logging.getLogger("Belmondo Logger")
 
 
 class SpyGameService(UseCases):
@@ -55,7 +60,6 @@ class SpyGameService(UseCases):
         self.activity = ActivityTracker(settings.activity_user_debounce_seconds)
         self.director = director or build_director(settings, self.rng)
         self.mole_generator = MoleCaseGenerator(settings, self.rng)
-        self._startup_expired = ()
         self.missions = MissionsUseCases(self.context)
         self.html5 = Html5UseCases(self.context, missions=self.missions)
         self.duels = DuelsUseCases(self.context)
@@ -135,7 +139,7 @@ class SpyGameService(UseCases):
             ),
             immediate=True,
         )
-        self._startup_expired = await self.database.transaction(
+        await self.database.transaction(
             lambda connection: self.repository.lifecycle.reconcile(connection, current),
             immediate=True,
         )
@@ -218,22 +222,29 @@ class SpyGameService(UseCases):
         )
         if not self.settings.enabled:
             return TickResult()
-        counts = await self.activity.drain()
+        counts = await self.activity.drain(now=current)
         touches = await self.activity.drain_touches()
+
+        def prepare(connection):
+            self.repository.lifecycle.upsert_members(connection, touches)
+            return self.repository.scheduling.prepare_tick(
+                connection,
+                counts,
+                self.settings.allowed_chat_ids,
+                current,
+            )
+
         try:
-
-            def prepare(connection):
-                self.repository.lifecycle.upsert_members(connection, touches)
-                return self.repository.scheduling.prepare_tick(
-                    connection,
-                    counts,
-                    self.settings.allowed_chat_ids,
-                    current,
-                )
-
             prepared = await self.database.transaction(prepare, immediate=True)
-            spawned = []
-            for state in prepared.due:
+        except Exception:
+            await self.activity.restore(counts, touches)
+            raise
+
+        # Activity and expirations have already committed. Each chat can now
+        # fail independently without losing other chats' publication results.
+        spawned = list(prepared.pending)
+        for state in prepared.due:
+            try:
                 decision = await self.director.choose_event(state)
                 mole_case = (
                     await self.mole_generator.generate()
@@ -253,19 +264,14 @@ class SpyGameService(UseCases):
                     ),
                     immediate=True,
                 )
-                if event is not None:
-                    spawned.append(event)
-            result = TickResult(tuple(spawned), prepared.expired)
-            if self._startup_expired:
-                result = TickResult(
-                    spawned=result.spawned,
-                    expired=tuple(self._startup_expired) + result.expired,
+            except Exception:
+                logger.exception(
+                    "spy_game: automatic event failed chat_id=%s", state.chat_id
                 )
-                self._startup_expired = ()
-            return result
-        except Exception:
-            await self.activity.restore(counts, touches)
-            raise
+                continue
+            if event is not None:
+                spawned.append(event)
+        return TickResult(tuple(spawned), prepared.expired)
 
     async def enable_chat(
         self,
@@ -377,10 +383,32 @@ class SpyGameService(UseCases):
             immediate=True,
         )
 
-    async def attach_message(self, event_id: str, message_id: int) -> bool:
+    async def claim_event_delivery(self, event_id: str, kind: str) -> bool:
+        return await self.database.transaction(
+            lambda c: delivery.claim(c, event_id, kind, moscow_now()),
+            immediate=True,
+        )
+
+    async def defer_event_delivery(
+        self, event_id: str, kind: str, delay: timedelta
+    ) -> None:
+        await self.database.transaction(
+            lambda c: delivery.defer(c, event_id, kind, moscow_now() + delay),
+            immediate=True,
+        )
+
+    async def mark_event_closed(self, event_id: str) -> None:
+        await self.database.transaction(
+            lambda c: delivery.complete(c, event_id, "close"),
+            immediate=True,
+        )
+
+    async def attach_message(
+        self, event_id: str, message_id: int, *, now: datetime | None = None
+    ) -> bool:
         return await self.database.transaction(
             lambda connection: self.repository.lifecycle.attach_message(
-                connection, event_id, message_id
+                connection, event_id, message_id, now or moscow_now()
             ),
             immediate=True,
         )
@@ -398,6 +426,30 @@ class SpyGameService(UseCases):
             ),
             immediate=True,
         )
+
+    async def dashboard_snapshot(self, *, user_id, username, display_name, chat_id) -> DashboardSnapshot:
+        economy = self.repository.economy
+        # Register the profile and drain achievements via the normal commit hook
+        # before opening the read-only snapshot for every field of the dashboard.
+        await self.database.transaction(
+            lambda c: economy.ensure_user(c, user_id, username, display_name, moscow_iso(moscow_now())),
+            immediate=True,
+        )
+
+        def read(connection):
+            return DashboardSnapshot(
+                profile=economy.get_profile(connection, user_id),
+                agents=economy.get_agents(connection, user_id),
+                inventory=economy.get_inventory(connection, user_id),
+                achievements=self.achievement_repository.archive(connection, user_id),
+                leaderboard=economy.get_leaderboard(connection, 10),
+                chat_status=self.repository.lifecycle.get_chat_status(connection, chat_id)
+                if chat_id is not None else None,
+                slots=self.slots.state_from(connection, user_id, chat_id),
+                reserved_agents=self.repository.death_mission.reserved_agents(connection, user_id),
+            )
+
+        return await self.database.snapshot(read)
 
     async def get_chat_status(self, chat_id: int) -> ChatStatus:
         return await self.database.read(

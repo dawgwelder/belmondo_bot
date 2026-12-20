@@ -1,31 +1,9 @@
 import asyncio
-import sys
 from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-telegram = __import__("types").ModuleType("telegram")
-telegram.InlineKeyboardButton = lambda text, callback_data=None: SimpleNamespace(
-    text=text, callback_data=callback_data
-)
-telegram.InlineKeyboardMarkup = lambda inline_keyboard: SimpleNamespace(
-    inline_keyboard=inline_keyboard
-)
-telegram.Update = object
-telegram_ext = __import__("types").ModuleType("telegram.ext")
-telegram_ext.ContextTypes = SimpleNamespace(DEFAULT_TYPE=object)
-
-sys.modules.setdefault("telegram", telegram)
-sys.modules.setdefault("telegram.ext", telegram_ext)
-sys.modules.setdefault(
-    "config",
-    SimpleNamespace(client=Mock(), logger=Mock(), TELEGRAM_MAX_MESSAGE_LENGTH=4096),
-)
 
 from time_utils import MOSCOW
 
@@ -412,3 +390,118 @@ async def test_full_game_flow_advances_in_background(monkeypatch):
 
     assert ctx.chat_data["llm_games"] == {}
     assert any(sent.text == "winner=1" for _kwargs, sent in ctx.bot.sent)
+
+
+async def _start_from_menu(ctx, game_type):
+    creator, other = user(1, "Анна"), user(2, "Борис")
+    menu = FakeMessage(10, creator, "/game")
+    update, _ = callback_update(creator, f"game:select:{game_type}", message=menu)
+    await game_handlers.game_callback(update, ctx)
+    game = ctx.chat_data["llm_games"][-100]
+    for player, action in ((other, "join"), (creator, "start")):
+        update, _ = callback_update(player, f"game:{game_type}:{game.game_id}:{action}")
+        await game_handlers.game_callback(update, ctx)
+    return game
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("game_type", SCENARIOS)
+async def test_menu_to_verdict_for_every_scenario(monkeypatch, game_type):
+    from game_examples import SCENARIO_PAYLOADS
+
+    responses = iter(SCENARIO_PAYLOADS[game_type])
+
+    async def fake_request_json(_prompt, validator, *, corrective_hint):
+        return validator(next(responses))
+
+    monkeypatch.setattr("games.scenarios.request_json", fake_request_json)
+    monkeypatch.setattr(game_handlers, "ensure_master_in_chat_for_ai", AsyncMock(return_value=True))
+    ctx = context()
+    game = await _start_from_menu(ctx, game_type)
+    await ctx.application.wait_tasks()
+
+    for phase in (GamePhase.ROUND_ONE, GamePhase.ROUND_TWO):
+        assert game.phase is phase
+        assert ctx.job_queue.jobs[-1].when == 300
+        assert ctx.job_queue.jobs[-2].removed
+        prompt = ctx.bot.sent[-1][1]
+        assert game.current_prompt_message_id == prompt.message_id
+        for participant in (user(1, "Анна"), user(2, "Борис")):
+            reply = FakeMessage(65 + participant.id, participant, "План", prompt)
+            assert await game_handlers.process_game_reply(message_update(participant, reply), ctx)
+        await ctx.application.wait_tasks()
+
+    assert game.phase is GamePhase.FINISHED
+    assert SCENARIOS[game_type].title in ctx.bot.sent[-1][1].text
+    assert SCENARIO_PAYLOADS[game_type][-1]["analysis"] in ctx.bot.sent[-1][1].text
+    assert not ctx.chat_data["llm_games"]
+    assert not ctx.chat_data["llm_game_sessions"]
+    assert all(job.removed for job in ctx.job_queue.jobs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delay", ["model", "telegram"])
+async def test_cancel_during_round_publication_ignores_late_result(monkeypatch, delay):
+    monkeypatch.setattr(game_handlers, "ensure_master_in_chat_for_ai", AsyncMock(return_value=True))
+    ctx = context()
+    started, release = asyncio.Event(), asyncio.Event()
+    fake = FakeScenario()
+    monkeypatch.setitem(SCENARIOS, "alibi", fake)
+    target, method = (fake, "generate_opening") if delay == "model" else (ctx.bot, "send_message")
+    original = getattr(target, method)
+
+    async def blocked(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(target, method, blocked)
+    await _start_from_menu(ctx, "alibi")
+    await asyncio.wait_for(started.wait(), timeout=1)
+    creator = user(1, "Анна")
+    await game_handlers.game_cancel(message_update(creator, FakeMessage(11)), ctx)
+    await game_handlers.alibi(message_update(creator, FakeMessage(12)), ctx)
+    replacement = ctx.chat_data["llm_games"][-100]
+    release.set()
+    await ctx.application.wait_tasks()
+    assert ctx.chat_data["llm_games"][-100] is replacement
+    assert replacement.phase is GamePhase.LOBBY
+    assert list(ctx.chat_data["llm_game_sessions"]) == [replacement.game_id]
+    if delay == "model":
+        assert not ctx.bot.sent
+    else:
+        assert ctx.bot.deleted == [{"chat_id": -100, "message_id": 2000}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("game_type", ["alibi", "roulette"])
+async def test_paused_menu_acknowledges_without_starting(monkeypatch, game_type):
+    monkeypatch.setattr(game_handlers, "ensure_master_in_chat_for_ai", AsyncMock(return_value=True))
+    ctx = context()
+    ctx.bot_data["paused"] = True
+    menu = FakeMessage(2)
+    update, query = callback_update(user(1, "Анна"), f"game:select:{game_type}", message=menu)
+    await game_handlers.game_callback(update, ctx)
+    assert query.answers and "пауз" in query.answers[0][0]
+    assert not menu.replies
+    assert not ctx.chat_data.get("llm_games")
+    assert not ctx.chat_data.get("roulette_games")
+
+
+@pytest.mark.asyncio
+async def test_pause_keeps_existing_lobby_cancellable(monkeypatch):
+    monkeypatch.setattr(game_handlers, "ensure_master_in_chat_for_ai", AsyncMock(return_value=True))
+    ctx = context()
+    creator = user(1, "Анна")
+    await game_handlers.alibi(message_update(creator, FakeMessage(11)), ctx)
+    game = ctx.chat_data["llm_games"][-100]
+    game.join(2)
+    ctx.bot_data["paused"] = True
+    for action in ("start", "cancel"):
+        update, query = callback_update(creator, f"game:alibi:{game.game_id}:{action}")
+        await game_handlers.game_callback(update, ctx)
+        if action == "start":
+            assert query.answers and "пауз" in query.answers[0][0]
+            assert game.phase is GamePhase.LOBBY
+            assert not ctx.application.tasks
+    assert not ctx.chat_data["llm_games"]

@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from ..activity import MemberTouch
-from ..models import AdminResult, ChatMembership, ChatStatus, ExpiredEvent
+from ..models import AdminResult, ChatMembership, ChatStatus
 import logging
 from ..death_mission_repository import DeathMissionRepository
 from .chase import ChaseRepository
+from . import delivery
 from .base import RepositoryComponent, RepositoryContext, _iso, _datetime
 
 logger = logging.getLogger("Belmondo Logger")
@@ -26,10 +27,9 @@ class LifecycleRepository(RepositoryComponent):
         self.death_mission = death_mission
         self.chase = chase
 
-    def reconcile(
-        self, connection: sqlite3.Connection, now: datetime
-    ) -> tuple[ExpiredEvent, ...]:
-        now_value = _iso(now)
+    def expire_due(
+        self, connection: sqlite3.Connection, now_value: str
+    ) -> None:
         expired = connection.execute(
             """
             SELECT id, chat_id, event_type, message_id
@@ -38,18 +38,14 @@ class LifecycleRepository(RepositoryComponent):
             """,
             (now_value,),
         ).fetchall()
-        expired_events: list[ExpiredEvent] = []
         for row in expired:
-            result_managed = self.expire_row(connection, row, now_value)
-            expired_events.append(
-                ExpiredEvent(
-                    row["id"],
-                    row["chat_id"],
-                    row["message_id"],
-                    row["event_type"],
-                    result_managed,
-                )
-            )
+            self.expire_row(connection, row, now_value)
+
+    def reconcile(
+        self, connection: sqlite3.Connection, now: datetime
+    ) -> None:
+        now_value = _iso(now)
+        self.expire_due(connection, now_value)
         active_rows = connection.execute(
             """
             SELECT id, chat_id, event_type, message_id, payload_json
@@ -92,20 +88,15 @@ class LifecycleRepository(RepositoryComponent):
                     now_value,
                 ),
             )
-            expired_events.append(
-                ExpiredEvent(
-                    row["id"],
-                    row["chat_id"],
-                    row["message_id"],
-                    row["event_type"],
-                    cancelled=True,
-                )
-            )
         orphaned = connection.execute(
             """
             SELECT id, chat_id, event_type
             FROM game_events
             WHERE status = 'active' AND message_id IS NULL AND expires_at > ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM event_delivery d
+                  WHERE d.event_id=game_events.id AND d.kind='publish'
+              )
             """,
             (now_value,),
         ).fetchall()
@@ -135,7 +126,6 @@ class LifecycleRepository(RepositoryComponent):
                     now_value,
                 ),
             )
-        return tuple(expired_events)
 
     def enable_chat(
         self,
@@ -241,15 +231,31 @@ class LifecycleRepository(RepositoryComponent):
         connection: sqlite3.Connection,
         event_id: str,
         message_id: int,
+        now: datetime,
     ) -> bool:
+        now_value = _iso(now)
         cursor = connection.execute(
             """
             UPDATE game_events SET message_id = ?
-            WHERE id = ? AND status = 'active' AND message_id IS NULL
+            WHERE id = ? AND status = 'active' AND message_id IS NULL AND expires_at > ?
+              AND EXISTS (
+                  SELECT 1 FROM chat_state c
+                  WHERE c.chat_id = game_events.chat_id AND c.enabled = 1
+              )
             """,
-            (message_id, event_id),
+            (message_id, event_id, now_value),
         )
-        return cursor.rowcount == 1
+        if cursor.rowcount != 1:
+            return False
+        connection.execute(
+            """UPDATE chat_state
+               SET activity_score = activity_score * ?, last_event_at = ?,
+                   next_event_at = NULL, publication_retry_at = NULL, updated_at = ?
+               WHERE chat_id = (SELECT chat_id FROM game_events WHERE id = ?)""",
+            (self.settings.activity_after_spawn_ratio, now_value, now_value, event_id),
+        )
+        delivery.complete(connection, event_id, "publish")
+        return True
 
     def cancel_publication(
         self,
@@ -267,11 +273,15 @@ class LifecycleRepository(RepositoryComponent):
             """
             UPDATE game_events
             SET status = 'cancelled', resolved_at = ?
-            WHERE id = ? AND status = 'active'
+            WHERE id = ? AND status = 'active' AND message_id IS NULL
             """,
             (_iso(now), event_id),
         )
         if cursor.rowcount:
+            connection.execute(
+                "UPDATE chat_state SET publication_retry_at=? WHERE chat_id=?",
+                (_iso(now + timedelta(seconds=30)), row["chat_id"]),
+            )
             connection.execute(
                 """
                 INSERT OR IGNORE INTO event_history(

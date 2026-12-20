@@ -19,6 +19,9 @@ from telegram.ext import ContextTypes
 
 from const import SELF_ID, SELF_ID_DEV
 
+RECENT_USER_LIMIT = 2048
+TRIGGER_INTERVAL_SECONDS = 3
+
 vars_dict = {
     "spam_mode": "medium",
     "paused": False,
@@ -40,13 +43,8 @@ def ensure_chat_state(context: ContextTypes.DEFAULT_TYPE) -> dict:
 
     chat_data.setdefault("chat_deque", deque(maxlen=100))
     chat_data.setdefault("msg_deque", deque(maxlen=100))
-    chat_data.setdefault("horoscope_history", deque(maxlen=1))
     chat_data.setdefault("spam_stopper", {})
-    chat_data.setdefault("ZAVOD_CHECK", False)
-    chat_data.setdefault("dt", None)
-    chat_data.setdefault("zavod_text", "")
-    chat_data.setdefault("username", None)
-    chat_data.setdefault("ai_lock", asyncio.Lock())
+    chat_data.setdefault("zavod_winner", None)
     chat_data.setdefault("known_chat_users", {})
     chat_data.setdefault("duels", {})
     chat_data.setdefault("roulette_games", {})
@@ -60,6 +58,29 @@ def remember_chat_user(context: ContextTypes.DEFAULT_TYPE, user) -> None:
     """Remember a chat member so future @username commands can resolve to a user id."""
     if user is None:
         return
-    chat_data = ensure_chat_state(context)
     if user.username:
-        chat_data["known_chat_users"][user.username.lower()] = user
+        users = ensure_chat_state(context)["known_chat_users"]
+        key = user.username.lower()
+        users.pop(key, None)
+        users[key] = user
+        if len(users) > RECENT_USER_LIMIT:
+            del users[next(iter(users))]
+
+
+def recent_trigger_input(chat_data, user_id, timestamp) -> bool:
+    """Keep only the most recent sender timestamps in the trigger window."""
+    senders = chat_data["spam_stopper"]
+    previous = senders.pop(user_id, None)
+    while senders:
+        first = next(iter(senders))
+        if (
+            len(senders) < RECENT_USER_LIMIT
+            and (timestamp - senders[first]).total_seconds() < TRIGGER_INTERVAL_SECONDS
+        ):
+            break
+        del senders[first]
+    senders[user_id] = timestamp
+    return (
+        previous is not None
+        and (timestamp - previous).total_seconds() < TRIGGER_INTERVAL_SECONDS
+    )
