@@ -31,6 +31,7 @@ async def _death_mission_callback_locked(update, context, category, value):
     revision = None
     try:
         if category == "deathmenu":
+            logger.info("spy_death_funnel stage=click transport=telegram event_id=%s", value)
             result = await service.start_death_mission(
                 chat_id=chat.id,
                 message_id=message_id,
@@ -127,6 +128,12 @@ async def _death_mission_callback_locked(update, context, category, value):
         except BadRequest as error:
             if "message is not modified" not in str(error).lower():
                 raise
+        if category == "deathmenu" and payload["status"] == "preview":
+            logger.info("spy_death_funnel stage=display transport=telegram event_id=%s", event_id)
+            try:
+                await service.missions.mark_preview_seen(run_id)
+            except Exception:
+                logger.warning("spy_game: could not record Telegram preview event_id=%s", event_id)
     except (ValueError, TypeError):
         await query.answer("Некорректное действие операции.", show_alert=True)
     except Exception:

@@ -38,6 +38,7 @@ async def _send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     launch_url = webapp.launch_url(chat.id) if webapp is not None else None
     now = datetime.now(MOSCOW)
     achievements = await service.get_achievements(update.effective_user.id)
+    season = await service.season.view(update.effective_user.id)
     blocks = build_menu_blocks(profile, status, now)
     archive_line = (
         f"🎖 Заслуги: {achievements['unlocked']}/{achievements['total']} · "
@@ -45,6 +46,8 @@ async def _send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     )
     if achievements["title"]:
         archive_line += f"\nТитул: {achievements['title']}"
+    if season:
+        archive_line += f"\n📡 Второй канал · сезон 2 · {season['score']}/160"
     blocks.append({"type": "paragraph", "text": archive_line})
     await _send_temporary_rich(
         context,
@@ -56,7 +59,7 @@ async def _send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             f"Активность: {status.activity_score:.1f}\n"
             "Сигнал может прийти на пике, по инерции или случайно.\n" + archive_line
         ),
-        reply_markup=_menu_keyboard(profile, launch_url),
+        reply_markup=_menu_keyboard(profile, launch_url, bool(season)),
     )
 
 

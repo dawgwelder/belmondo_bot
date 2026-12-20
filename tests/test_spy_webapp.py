@@ -334,6 +334,9 @@ async def test_webapp_context_comes_from_membership_not_from_the_link(tmp_path):
             "activity_score": None,
             "activity_profile": None,
             "active_event": False,
+            "event_type": None,
+            "remaining_ms": 0,
+            "story_summary": None,
         }
         payload = json.loads((await server.state(request(forwarded_headers))).text)
         assert payload["context"]["can_mutate"] is False
@@ -657,7 +660,7 @@ async def test_webapp_static_files_and_health_do_not_require_telegram_auth(tmp_p
         }
         game_javascript = await server.game_javascript(request())
         assert game_javascript.headers["Cache-Control"] == "no-store"
-        assert "game.js?v=5" in (server.ASSETS / "game.html").read_text()
+        assert "game.js?v=6" in (server.ASSETS / "game.html").read_text()
     finally:
         await service.close()
 

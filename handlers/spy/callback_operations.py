@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
 from datetime import datetime
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
@@ -12,7 +13,8 @@ from spy_game.models import CooperativeStatus, DeathOperationStatus
 from spy_game.settings import AGENT_TYPES
 from time_utils import MOSCOW
 from .cleanup import schedule_menu_cleanup
-from .context import _service
+from .context import _event_lock, _service
+from .publication import show_cooperative
 from .formatting import _display_name, _public_label
 
 
@@ -26,6 +28,7 @@ async def handle_cooperate(
     try:
         result = await service.contribute_cooperative(
             event_id=value,
+            pair_exit=category == "pairexit",
             chat_id=chat.id,
             user_id=user.id,
             username=user.username,
@@ -37,46 +40,65 @@ async def handle_cooperate(
             "Центр не принял вклад. Попробуйте ещё раз.", show_alert=True
         )
         return
-    if result.status is CooperativeStatus.CONTRIBUTED:
-        await query.answer(
-            f"Вклад принят: {result.contributions}/"
-            f"{result.required_contributions} участников.",
-            show_alert=True,
-        )
-    elif result.status is CooperativeStatus.COMPLETED:
-        agent = AGENT_TYPES[result.reward.agent_type]
-        await query.answer(
-            f"Цель достигнута. Каждый получает {agent.display_name} "
-            f"×{result.reward.amount}.",
-            show_alert=True,
-        )
-        body = (
-            f"{result.contributions} участников замкнули сеть наблюдения. "
-            f"Каждому начислено: {agent.emoji} {agent.display_name} "
-            f"×{result.reward.amount}."
-        )
-        if result.radio_bonus_user_ids:
-            body += f" Бонус рации: +1 осведомитель владельцам ({len(result.radio_bonus_user_ids)} чел.)."
-        await publish_event_result(
-            context.bot,
-            chat.id,
-            query.message.message_id,
-            f"✅ ОПЕРАЦИЯ ЗАВЕРШЕНА\n{body}",
-        )
-    elif result.status is CooperativeStatus.ALREADY_CONTRIBUTED:
-        await query.answer(
-            f"Ваш вклад уже учтён: {result.contributions}/"
-            f"{result.required_contributions}.",
-            show_alert=True,
-        )
-    elif result.status is CooperativeStatus.ALREADY_RESOLVED:
-        await query.answer("Операция уже укомплектована.", show_alert=True)
-    elif result.status is CooperativeStatus.EXPIRED:
-        await query.answer("Окно совместной операции закрыто.", show_alert=True)
-        await compact_event_query(query, "⌛ Событие закрыто: время истекло.")
+    status = result.status
+    progress = f"{result.contributions}/{result.required_contributions}"
+    messages = {
+        CooperativeStatus.CONTRIBUTED: f"Вклад принят · {progress} участников.",
+        CooperativeStatus.ALREADY_CONTRIBUTED: f"Ваш вклад уже учтён · {progress}.",
+        CooperativeStatus.EXIT_UNAVAILABLE: "Решать об отходе могут только двое участников группы.",
+        CooperativeStatus.EXIT_VOTED: "Голос учтён. Ждём решения второго участника или входа третьего.",
+        CooperativeStatus.ALREADY_VOTED: "Вы уже согласились уйти вдвоём.",
+        CooperativeStatus.PAIR_EXIT: "Пакет передан. Вы получили одного осведомителя.",
+        CooperativeStatus.ALREADY_RESOLVED: "Операция уже завершена.",
+        CooperativeStatus.EXPIRED: "Окно совместной операции закрыто.",
+    }
+    if status is CooperativeStatus.EXIT_EARLY:
+        answer = f"Уйти вдвоём можно с {result.exit_opens_at:%H:%M:%S} МСК. Нужны оба голоса."
+    elif status is CooperativeStatus.COMPLETED:
+        amount = result.reward.amount + int(user.id in result.radio_bonus_user_ids)
+        answer = f"Группа в сборе. Ваша награда — {AGENT_TYPES[result.reward.agent_type].display_name} ×{amount}."
     else:
-        await query.answer("Операция недоступна.", show_alert=True)
-    return
+        answer = messages.get(status, "Операция недоступна.")
+    try:
+        await query.answer(answer, show_alert=True)
+    except TelegramError:
+        logger.warning("spy_game: cooperative alert failed event_id=%s", value)
+
+    # The transaction has already finished. Only serialize the Telegram edits,
+    # and re-read progress under the lock so an old edit cannot restore buttons.
+    async with (_event_lock(context, value) if result.expires_at else nullcontext()):
+        if status is CooperativeStatus.COMPLETED:
+            agent = AGENT_TYPES[result.reward.agent_type]
+            body = (
+                f"{result.contributions} участников замкнули сеть наблюдения. "
+                f"Каждому начислено: {agent.emoji} {agent.display_name} "
+                f"×{result.reward.amount}."
+            )
+            if result.radio_bonus_user_ids:
+                body += f" Бонус рации: +1 осведомитель владельцам ({len(result.radio_bonus_user_ids)} чел.)."
+            text = f"✅ ОПЕРАЦИЯ ЗАВЕРШЕНА\n{body}"
+        elif status is CooperativeStatus.PAIR_EXIT:
+            text = (
+                "✅ ПАКЕТ ПЕРЕДАН\nДвое ушли с пакетом. Каждому по одному осведомителю. "
+                "Очки сезона и заряд рации сохранены без изменений."
+            )
+        elif status is CooperativeStatus.EXPIRED:
+            await compact_event_query(query, "⌛ Событие закрыто: время истекло.")
+            return
+        elif result.expires_at and status in {
+            CooperativeStatus.CONTRIBUTED,
+            CooperativeStatus.EXIT_VOTED,
+            CooperativeStatus.ALREADY_CONTRIBUTED,
+            CooperativeStatus.ALREADY_VOTED,
+        }:
+            try:
+                await show_cooperative(query.edit_message_text, service, value)
+            except TelegramError:
+                logger.warning("spy_game: cooperative edit failed event_id=%s", value)
+            return
+        else:
+            return
+        await publish_event_result(context.bot, chat.id, query.message.message_id, text)
 
 
 async def handle_death(
@@ -87,6 +109,10 @@ async def handle_death(
     chat = update.effective_chat
     service = _service(context)
     event_id, _, token = value.partition(".")
+    if category == "death":
+        logger.info(
+            "spy_death_funnel stage=click transport=legacy event_id=%s", event_id
+        )
     try:
         result = await service.run_death_operation(
             event_id=event_id,
@@ -115,11 +141,14 @@ async def handle_death(
         )
         try:
             await query.answer(
-                f"На кону все ваши агенты: {total}. Шанс успеха "
+                f"На кону вся сеть · {total}. Шанс успеха "
                 f"{service.settings.death_operation_success_percent}%. "
-                f"При провале вы потеряете всех. Подтвердите отдельной кнопкой "
-                f"в течение {seconds} сек.",
+                f"При провале вернётся 0. Предметы и экипировка останутся. "
+                f"Без списания до подтверждения. Осталось {seconds} с.",
                 show_alert=True,
+            )
+            logger.info(
+                "spy_death_funnel stage=display transport=legacy event_id=%s", event_id
             )
         except TelegramError:
             logger.warning("spy_game: stake warning failed event_id=%s", event_id)

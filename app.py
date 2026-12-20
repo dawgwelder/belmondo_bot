@@ -46,6 +46,7 @@ from handlers.godnoscope import (
 )
 from handlers.messages import delete_dice, parse_message, spam_gif_detector
 from handlers.roulette import ROULETTE_CALLBACK_PATTERN, roulette_callback
+from handlers.spy.season import start_case
 from handlers.spy_game import (
     SPY_CALLBACK_PATTERN,
     SPY_HTML5_GAME_PATTERN,
@@ -91,6 +92,7 @@ def _build_handlers() -> list:
         command("game", game),
         command("game_cancel", game_cancel),
         command("spy", spy_menu),
+        command("start", start_case),
         command("spy_admin", spy_admin),
     ]
 

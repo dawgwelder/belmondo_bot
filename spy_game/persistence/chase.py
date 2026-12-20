@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 
 from ..chase_rules import CHASE_SECONDS, chase_bonus
+from ..seasons import entry_closed
 from ..models import ChaseResult, ChaseStatus, DropReward
 from .economy import EconomyRepository
 from .base import RepositoryComponent, RepositoryContext, _iso, _datetime
@@ -78,6 +79,8 @@ class ChaseRepository(RepositoryComponent):
         if current.leader_user_id == user_id:
             return replace(current, status=ChaseStatus.ALREADY_LEADING)
         if current.turn >= len(CHASE_SECONDS):
+            return replace(current, status=ChaseStatus.LIMIT_REACHED)
+        if entry_closed(connection, event, now):
             return replace(current, status=ChaseStatus.LIMIT_REACHED)
         self.economy.ensure_user(connection, user_id, username, display_name, now_value)
         turn = current.turn + 1

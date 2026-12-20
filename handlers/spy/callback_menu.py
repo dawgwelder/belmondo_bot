@@ -21,6 +21,7 @@ from .menu_views import (
 )
 from .transport import _send_temporary_rich
 from .achievements import send_archive
+from .season import handle_season
 
 
 async def handle_menu(
@@ -41,6 +42,9 @@ async def handle_menu(
         "achievements",
     }:
         await query.answer("Неизвестный пункт меню.", show_alert=True)
+        return
+    if value == "leaderboard" and (season := await service.season.view(user.id)):
+        await handle_season(update, context, "s2", "current", data=season)
         return
     await query.answer()
     if value == "refresh":
@@ -93,7 +97,8 @@ async def handle_menu(
         blocks = build_leaderboard_blocks(entries)
         fallback = "Рейтинг разведсетей:\n" + (
             "\n".join(
-                f"{entry.rank}. {entry.display_name}: {entry.total_agents}"
+                f"{entry.rank}. {entry.display_name} · служба {entry.agency_level}, "
+                f"репутация {entry.reputation}, Tier 3+ {entry.rare_agents}, сеть {entry.total_agents}"
                 for entry in entries
             )
             or "пока пуст"

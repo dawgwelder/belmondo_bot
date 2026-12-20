@@ -179,12 +179,15 @@ def text(payload, nav=None):
         return "Операция недоступна. Откройте её из сообщения бота."
     if status in {"preview", "armed"}:
         rules = payload["rules"]
+        total = sum(agent["amount"] for agent in payload["stake"])
         lines = [
             "СМЕРТЕЛЬНАЯ ОПЕРАЦИЯ",
-            "На кону вся доступная сеть:\n" + bundle_text(payload["stake"]),
+            f"На кону вся доступная сеть · {total}\n" + bundle_text(payload["stake"]),
+            "При гибели вернётся 0. Предметы и экипировка останутся. "
+            "До отдельного подтверждения списаний нет.",
         ]
         if payload.get("victory") is not None and (status == "preview" or payload.get("mode") != "all_in"):
-            lines.append("✓ При победе вернётся: " + bundle_text(payload["victory"]))
+            lines.append("✓ Победа в личной миссии вернёт " + bundle_text(payload["victory"]))
             lines.extend(
                 f"{agent['emoji']} {agent['name']}: {agent['ability']}, −{agent['reduction']} п.п., 1 заряд."
                 for agent in payload.get("specialists", [])
@@ -231,7 +234,13 @@ def text(payload, nav=None):
                     f"Срок: {rules['seconds'] // 60} мин. На таймауте — половина ставки, "
                     "если эвакуация открыта; иначе 0.",
                 ]
-        lines.append("🪂 Эвакуация вернёт: " + bundle_text(payload["extraction"]))
+        if status == "armed" and payload["mode"] == "all_in":
+            lines.append(
+                f"Шанс успеха {rules['all_in_percent']}%. При успехе сеть ×{rules['multiplier']} "
+                "и один Tier 3. Эвакуация недоступна."
+            )
+        else:
+            lines.append("🪂 Эвакуация в личной миссии вернёт " + bundle_text(payload["extraction"]))
         return "\n\n".join(lines)
     return mission_text(payload, nav)
 

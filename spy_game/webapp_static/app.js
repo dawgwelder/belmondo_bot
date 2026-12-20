@@ -6,9 +6,19 @@
   const CHAT_STORAGE_KEY = "spy-app:chat";
   let state = null;
   let mutationInFlight = false;
+  let expired = false;
+  let version = 0;
+  let loadedAt = 0;
+  let activePanel = "overview";
+  let eventTimer = null;
+  let noticeTimer = null;
+  let currentHandle;
+  const supports = (version) => tg?.isVersionAtLeast?.(version) ?? true;
+  const back = supports("6.1") ? tg?.BackButton : null;
 
   // Opaque per-user chat handle issued by the backend; never a numeric ID.
   function storedChat() {
+    if (currentHandle !== undefined) return currentHandle;
     try {
       return window.localStorage.getItem(CHAT_STORAGE_KEY) || "";
     } catch (error) {
@@ -17,6 +27,7 @@
   }
 
   function rememberChat(handle) {
+    currentHandle = handle;
     try {
       if (handle) window.localStorage.setItem(CHAT_STORAGE_KEY, handle);
       else window.localStorage.removeItem(CHAT_STORAGE_KEY);
@@ -27,18 +38,24 @@
 
   const $ = (id) => document.getElementById(id);
   const notice = $("notice");
+  function beginMutation() {
+    if (mutationInFlight || expired) return false;
+    mutationInFlight = true;
+    version++; // Invalidate any snapshot requested before this action.
+    return true;
+  }
+
   const slots = window.SpySlots ? new window.SpySlots({
-    api, reload, getState: () => state, operationId,
-    beginMutation: () => {
-      if (mutationInFlight) return false;
-      mutationInFlight = true;
-      return true;
-    },
+    api, reload, getState: () => state, operationId, beginMutation,
     endMutation: () => { mutationInFlight = false; }
   }) : null;
+  const season = window.SpySeason?.({
+    $, element, actionButton, row, navigate, showNotice, confirmAction, mutate,
+    getState: () => state, syncBack,
+  });
 
   const statusMessages = {
-    insufficient_resources: "Недостаточно ресурсов. Для обмена нужны новые ненадетые предметы.",
+    insufficient_resources: "Ресурсов не хватает. Проверьте остатки возле каждого требования.",
     already_equipped: "Этот предмет уже экипирован.",
     no_free_slot: "Все слоты экипировки заняты.",
     not_owned: "Предмета больше нет в инвентаре.",
@@ -48,25 +65,34 @@
     max_level: "Достигнут максимальный уровень службы.",
     disabled: "Операция сейчас недоступна в этом чате.",
     wrong_chat: "Этот обмен относится к другому чату.",
-    invalid_recipe: "Этот контакт не проводит такую сделку."
+    invalid_recipe: "Этот контакт не проводит такую сделку.",
+    locked: "Операция пока недоступна.",
+    taken: "Эта роль уже занята. Проверьте свободную роль.",
+    already_answered: "Центр уже принял вашу версию.",
+    already_voted: "Ваш голос уже учтён.",
+    already_joined: "У вас уже есть роль в этом чате.",
+    invalid: "Выбор недоступен. Проверьте обновлённое дело."
   };
 
   function showNotice(message, isError = false) {
     notice.textContent = message;
     notice.classList.remove("hidden", "error");
     if (isError) notice.classList.add("error");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.clearTimeout?.(noticeTimer);
+    if (state) noticeTimer = window.setTimeout?.(hideNotice, isError ? 9000 : 5500);
   }
 
   function hideNotice() {
     notice.classList.add("hidden");
   }
+  notice.addEventListener("click", hideNotice);
 
   function selectedChat() {
     return state?.context.chats?.find((chat) => chat.selected)?.handle;
   }
 
   async function api(path, options = {}) {
+    if (expired) throw new Error("Срок входа истёк. Откройте /spy заново.");
     const chat = options.method === "POST" ? selectedChat() : storedChat();
     const response = await fetch(`api/${path}`, {
       ...options,
@@ -78,6 +104,16 @@
         ...(options.headers || {})
       }
     });
+    if (response.status === 401) {
+      expired = true;
+      version++;
+      window.clearInterval?.(eventTimer);
+      ["refresh", "content", "navigation", "loading"].forEach(id => $(id).classList.add("hidden"));
+      $("expired").classList.remove("hidden");
+      back?.hide?.();
+      if (tg?.close) $("return-chat").hidden = false;
+      throw new Error("Срок входа истёк. Откройте /spy заново.");
+    }
     if (!response.ok) {
       const text = await response.text();
       throw new Error(text || `Ошибка ${response.status}`);
@@ -101,11 +137,18 @@
     target.append(element("div", "empty", message));
   }
 
+  function available(cost) {
+    return state.agents.find(a => a.id === cost.id)?.amount ?? 0;
+  }
+
   function renderCosts(target, costs) {
     clear(target);
     costs.forEach((cost) => {
-      target.append(element("span", "cost", `${cost.emoji} ${cost.name} ×${cost.amount}`));
+      const have = available(cost);
+      target.append(element("span", have < cost.amount ? "cost missing" : "cost",
+        `${cost.emoji} ${cost.name} · ${have}/${cost.amount}`));
     });
+    return costs.every(cost => available(cost) >= cost.amount);
   }
 
   function row(icon, title, meta, side, modifier) {
@@ -153,11 +196,10 @@
   }
 
   $("chat-switcher").addEventListener("change", async (event) => {
-    if (mutationInFlight) {
+    if (!beginMutation()) {
       event.target.value = selectedChat();
       return;
     }
-    mutationInFlight = true;
     rememberChat(event.target.value);
     hideNotice();
     try {
@@ -171,17 +213,45 @@
     }
   });
 
+  function renderEvent(context) {
+    window.clearInterval?.(eventTimer);
+    const timer = $("network-timer");
+    timer.hidden = !context.active_event || !Number.isFinite(context.remaining_ms);
+    if (!timer.hidden) {
+      const deadline = performance.now() + context.remaining_ms;
+      const tick = () => {
+        const seconds = Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+        timer.textContent = seconds
+          ? `Осталось ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+          : "Срок истёк. Обновите досье.";
+        if (!seconds) window.clearInterval(eventTimer);
+      };
+      eventTimer = window.setInterval(tick, 1000);
+      tick();
+    }
+    const chat = context.chats?.find(c => c.selected)?.title;
+    $("chat-name").textContent = chat || "Чат операций";
+    $("story").hidden = !context.story_summary;
+    $("story-copy").textContent = context.story_summary || "";
+    $("network-title").textContent = context.active_event ? context.event_type || "В чате идёт операция" : "Сеть активна";
+    $("network-copy").textContent = context.active_event
+      ? "Вернитесь в чат и нажмите кнопку под сообщением Центра."
+      : "Следующий сигнал придёт в Telegram. Следите за сообщениями Центра.";
+  }
+
   function renderOverview() {
     const profile = state.profile;
     $("identity").textContent = [profile.username || "Скрытый агент", state.achievements.title].filter(Boolean).join(" · ");
     $("achievement-notice").textContent = state.achievements.new_count
       ? `🎖 Новые заслуги: ${state.achievements.new_count}. Откройте архив «Заслуги».`
       : `🎖 Заслуги: ${state.achievements.unlocked}/${state.achievements.total} · ${state.achievements.points} очков`;
+    $("extra-icon").textContent = state.achievements.new_count ? `+${state.achievements.new_count}` : "•••";
     $("total-agents").textContent = profile.total_agents;
     $("reputation").textContent = profile.reputation;
     $("agency-level").textContent = `${profile.agency_level}/${profile.agency_max_level}`;
 
     const context = state.context;
+    renderEvent(context);
     $("network-light").classList.toggle("live", context.network_enabled);
     if (!context.chat_bound) {
       $("network-title").textContent = "Личное досье";
@@ -189,14 +259,11 @@
     } else if (!context.network_enabled) {
       $("network-title").textContent = "Сеть не активирована";
       $("network-copy").textContent = "Попросите master включить Spy Clicker в этом чате.";
-    } else {
-      $("network-title").textContent = context.active_event ? "В чате идёт операция" : "Сеть активна";
-      $("network-copy").textContent = `Активность ${context.activity_score.toFixed(1)} · профиль ${context.activity_profile}. События остаются в Telegram-чате.`;
     }
     renderChatSwitcher(context.chats || []);
 
-    renderCosts($("prestige-costs"), state.prestige.costs);
-    $("prestige-button").disabled = !context.can_mutate;
+    const prestigeReady = renderCosts($("prestige-costs"), state.prestige.costs);
+    $("prestige-button").disabled = !context.can_mutate || !prestigeReady;
     if ($("death-practice")) $("death-practice").disabled = !context.can_mutate;
 
     const agency = state.agency;
@@ -205,9 +272,10 @@
       : `Уровень ${profile.agency_level + 1}`;
     $("agency-copy").textContent = agency.at_cap
       ? `Постоянный бонус редкого результата: +${agency.rare_bonus_percent}%.`
-      : `Нужно репутации: ${agency.required_reputation}. После учреждения репутация сбросится, остальные ресурсы сохранятся.`;
-    renderCosts($("agency-costs"), agency.costs);
-    $("agency-button").disabled = !context.can_mutate || agency.at_cap;
+      : `Репутация ${profile.reputation}/${agency.required_reputation}. После учреждения спишутся указанные агенты, а репутация сбросится до нуля.`;
+    const agencyReady = renderCosts($("agency-costs"), agency.costs);
+    $("agency-button").disabled = !context.can_mutate || agency.at_cap || !agencyReady ||
+      profile.reputation < agency.required_reputation;
   }
 
   function renderAgents() {
@@ -268,8 +336,8 @@
       target.append(row(
         entry.rank <= 3 ? ["🥇", "🥈", "🥉"][entry.rank - 1] : String(entry.rank),
         entry.name,
-        `Tier 3+: ${entry.rare_agents} · репутация ${entry.reputation} · служба ${entry.agency_level}`,
-        String(entry.total_agents)
+        `Служба ${entry.agency_level} · репутация ${entry.reputation}\nTier 3+ · ${entry.rare_agents} · всего ${entry.total_agents}`,
+        ""
       ));
     });
   }
@@ -281,6 +349,30 @@
 
   function rewardText(reward) {
     return `${reward.emoji} ${reward.name} ×${reward.amount}`;
+  }
+
+  function requirements(contact) {
+    const lines = [];
+    const hints = new Set();
+    for (const cost of contact.agent_costs) {
+      const count = available(cost);
+      lines.push(`${cost.emoji} ${cost.name} · ${count}/${cost.amount}`);
+      if (count < cost.amount) {
+        hints.add(cost.id === "informant" ? "Следите за набором в группе."
+          : ["resident", "illegal_agent"].includes(cost.id) ? "Обратитесь к Начальнику операций."
+          : "Нужных агентов можно получить у Куратора.");
+      }
+    }
+    for (const cost of contact.item_costs) {
+      const item = state.inventory.items.find(entry => entry.id === cost.id);
+      const count = item?.exchangeable_amount ?? 0;
+      lines.push(`${cost.emoji} ${cost.name} · ${count}/${cost.amount}`);
+      if (count < cost.amount) {
+        if (item?.amount > count) hints.add("Надетую или использованную копию обменять нельзя.");
+        hints.add("Новые предметы ищите в тайниках.");
+      }
+    }
+    return {ready: hints.size === 0, lines: [...lines, ...hints]};
   }
 
   function renderContacts() {
@@ -302,6 +394,9 @@
     if (pending) target.append(element("div", "empty", "Ответ на обмен не получен. Повторите тот же запрос без повторного списания."));
     state.contacts.forEach((contact) => {
       const retry = pending?.recipe_id === contact.id;
+      const {ready, lines} = requirements(contact);
+      const disabled = !state.context.can_mutate || !chat || (!retry && (!!pending || !ready));
+      if ($("available-only").checked && disabled && !retry) return;
       const costs = [...contact.agent_costs, ...contact.item_costs]
         .map((cost) => `${cost.emoji} ${cost.name} ×${cost.amount}`);
       const exchange = () => {
@@ -317,16 +412,18 @@
         if (retry) return exchange();
         confirmAction(`Провести обмен? Будет списано: ${costs.join(", ")}.`, exchange);
       });
-      button.disabled = !state.context.can_mutate || !chat || (!!pending && !retry);
+      button.disabled = disabled;
       target.append(row(
         contact.reward.emoji,
         contact.name,
-        `${contact.npc_name}\nСтоимость: ${costs.join(" · ")}\nРезультат: ${rewardText(contact.reward)}`,
+        [contact.npc_name, ...lines, `Получите · ${rewardText(contact.reward)}`].join("\n"),
         button,
         "contact-row"
       ));
     });
+    if (!target.firstChild) empty(target, "Нет доступных сделок. Отключите фильтр, чтобы посмотреть условия.");
   }
+  $("available-only").addEventListener("change", renderContacts);
 
   function renderAchievements() {
     const archive = state.achievements;
@@ -335,16 +432,25 @@
     $("achievements-seen").disabled = !archive.new_count;
     const target = $("achievement-list");
     clear(target);
-    archive.entries.forEach((entry) => {
+    const seasonal = entry => /^s[12]/.test(entry.id);
+    const ordered = [...archive.entries].sort((a,b) => Number(seasonal(b)) - Number(seasonal(a)));
+    if (ordered.some(seasonal)) {
+      target.append(element("h3", "eyebrow", "Сезонные награды"));
+    }
+    ordered.forEach((entry, index) => {
+      if (index && !seasonal(entry) && seasonal(ordered[index-1])) {
+        target.append(element("h3", "eyebrow", "Карьера"));
+      }
       const selected = archive.title_id === entry.id;
       const button = actionButton(selected ? "Выбран" : "Титул", () =>
         mutate("achievements/title", { achievement_id: entry.id }, "Титул обновлён."));
       button.disabled = !entry.unlocked || selected;
       const progress = entry.target === null ? "" : ` · ${entry.progress}/${entry.target}`;
       const note = entry.note ? `\n«${entry.note}»` : "";
+      const medal = seasonal(entry) && {gold:"🥇",silver:"🥈",bronze:"🥉"}[entry.id.slice(2)];
       const card = row(
-        entry.is_new ? "🆕" : entry.unlocked ? "🎖" : "🔒",
-        entry.name,
+        entry.unlocked && medal ? medal : entry.is_new ? "🆕" : entry.unlocked ? "🎖" : "🔒",
+        entry.is_new && medal ? `${entry.name} · новое` : entry.name,
         `${entry.description}${progress} · ${entry.points} очков${note}`,
         entry.unlocked ? button : "",
         "achievement-row"
@@ -359,28 +465,48 @@
     renderAgents();
     renderInventory();
     renderContacts();
-    renderLeaderboard();
+    if (season) season.render();
+    else renderLeaderboard();
     renderAchievements();
     slots?.render();
   }
 
   async function reload() {
+    const request = ++version;
     const next = await api("state");
+    if (request !== version) return;
     if (next.slots) await slots?.restore(next.slots.storage_key);
+    if (request !== version) return;
     state = next;
+    loadedAt = Date.now();
     render();
   }
 
+  async function refresh() {
+    if (mutationInFlight || expired || !state) return;
+    const expected = version + 1;
+    try {
+      await reload();
+    } catch (error) {
+      if (version === expected) showNotice(error.message, true);
+    }
+  }
+
+  function haptic(kind) {
+    if (supports("6.1")) tg?.HapticFeedback?.notificationOccurred?.(kind);
+  }
+
   async function mutate(path, payload, successMessage, pendingKey = null) {
-    if (mutationInFlight) return;
-    mutationInFlight = true;
+    if (!beginMutation()) return;
     hideNotice();
     try {
       const body = JSON.stringify(payload);
+      let replay = false;
       if (pendingKey) {
         try {
           const saved = window.localStorage.getItem(pendingKey);
           if (saved && saved !== body) return renderContacts();
+          replay = !!saved;
           window.localStorage.setItem(pendingKey, body);
         } catch (_) {
           showNotice("Не удалось сохранить обмен. Проверьте доступ к хранилищу приложения.", true);
@@ -389,13 +515,22 @@
       }
       let result;
       try {
-        const signal = pendingKey ? window.AbortSignal?.timeout?.(15000) : undefined;
+        const signal = window.AbortSignal?.timeout?.(15000);
         result = await api(path, { method: "POST", body, signal });
         if (typeof result?.ok !== "boolean") throw new Error("Центр не подтвердил результат операции.");
       } catch (error) {
-        tg?.HapticFeedback?.notificationOccurred("error");
+        haptic("error");
         if (pendingKey) renderContacts();
-        showNotice(error.message, true);
+        if (path === "season/action" && !expired) {
+          // A lost response may have already consumed the one personal attempt.
+          try {
+            await reload();
+            showNotice("Ответ на запрос потерян. Проверьте обновлённое дело.", true);
+          } catch (_) {
+            season.uncertain();
+            showNotice("Связь потеряна. Обновите досье, чтобы проверить результат.", true);
+          }
+        } else showNotice(error.message, true);
         return;
       }
       if (pendingKey) {
@@ -406,12 +541,15 @@
       }
       const message = result.ok
         ? (typeof successMessage === "function" ? successMessage(result) : successMessage)
+        : path === "season/action" && result.status === "locked"
+          ? (payload.action === "vote" ? "Сначала отправьте версию." : "Дождитесь второй улики.")
         : statusMessages[result.status] || "Центр отклонил операцию.";
-      tg?.HapticFeedback?.notificationOccurred(result.ok ? "success" : "error");
+      if (!replay && !result.replayed) haptic(result.ok ? "success" : "error");
       try {
         await reload();
         showNotice(message, !result.ok);
       } catch (_) {
+        if (path === "season/action") season.uncertain();
         showNotice(`${message} Не удалось обновить досье. Откройте его заново.`, true);
       }
     } finally {
@@ -420,8 +558,13 @@
   }
 
   function confirmAction(message, callback) {
-    if (tg?.showConfirm) tg.showConfirm(message, (confirmed) => confirmed && callback());
-    else if (window.confirm(message)) callback();
+    const snapshot = state;
+    function confirmed() {
+      if (snapshot === state) callback();
+      else showNotice("Досье изменилось. Проверьте выбор ещё раз.", true);
+    }
+    if (supports("6.2") && tg?.showConfirm) tg.showConfirm(message, (ok) => ok && confirmed());
+    else if (window.confirm(message)) confirmed();
   }
 
   $("title-clear").addEventListener("click", () =>
@@ -438,8 +581,7 @@
   });
 
   $("death-practice")?.addEventListener("click", async () => {
-    if (mutationInFlight) return;
-    mutationInFlight = true;
+    if (!beginMutation()) return;
     $("death-practice").disabled = true;
     try {
       const result = await api("death/practice", { method: "POST", body: "{}" });
@@ -458,24 +600,56 @@
     });
   });
 
-  document.querySelectorAll("[data-target]").forEach((button) => {
-    button.addEventListener("click", () => {
-      document.querySelectorAll(".nav-button").forEach((item) => item.classList.toggle("active", item.dataset.target === button.dataset.target));
-      document.querySelectorAll(".panel").forEach((panel) => panel.classList.toggle("active", panel.id === button.dataset.target));
-      window.scrollTo({ top: 0, behavior: "auto" });
+  function syncBack() {
+    if (expired || (activePanel === "overview" && !season?.isOpen())) back?.hide?.();
+    else back?.show?.();
+  }
+
+  function navigate(target) {
+    activePanel = target;
+    const network = ["agents", "inventory", "progression"].includes(target);
+    const parent = network ? "agents" : ["slots", "achievements"].includes(target) ? "more" : target;
+    $("network-tabs").hidden = !network;
+    document.querySelectorAll("#network-tabs button").forEach(button =>
+      button.setAttribute("aria-pressed", String(button.dataset.target === target)));
+    document.querySelectorAll(".nav-button").forEach(button => {
+      const active = button.dataset.target === parent;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
     });
+    document.querySelectorAll(".panel").forEach(panel => panel.classList.toggle("active", panel.id === target));
+    if (target === "overview") season?.close();
+    syncBack();
+    hideNotice();
+    window.scrollTo({ top: 0, behavior: "auto" });
+    if (Date.now() - loadedAt > 30000) refresh();
+  }
+
+  document.querySelectorAll("[data-target]").forEach(button =>
+    button.addEventListener("click", () => navigate(button.dataset.target)));
+  back?.onClick?.(() => navigate(["slots", "achievements"].includes(activePanel) ? "more" : "overview"));
+  $("refresh").addEventListener("click", refresh);
+  $("return-chat").addEventListener("click", () => tg?.close?.());
+  document.addEventListener?.("visibilitychange", () => { if (!document.hidden) refresh(); });
+  window.addEventListener?.("pageshow", event => { if (event.persisted) refresh(); });
+  if (supports("8.0")) tg?.onEvent?.("activated", () => {
+    if (Date.now() - loadedAt > 1000) refresh();
   });
 
   async function boot() {
     tg?.ready();
     tg?.expand();
-    // A /spy link carries a chat hint; let it win over a remembered choice.
-    if (tg?.initDataUnsafe?.start_param) rememberChat("");
+    // Generic season links carry no chat hint. Only a /spy launch overrides the last choice.
+    const route = tg?.initDataUnsafe?.start_param;
+    if (route && !route.startsWith("s2_")) rememberChat("");
     try {
       await reload();
       $("loading").classList.add("hidden");
       $("content").classList.remove("hidden");
       $("navigation").classList.remove("hidden");
+      $("refresh").classList.remove("hidden");
+      season?.launch(route);
     } catch (error) {
       $("loading").classList.add("hidden");
       showNotice(error.message || "Не удалось открыть защищённый канал.", true);

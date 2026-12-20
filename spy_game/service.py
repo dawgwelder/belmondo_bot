@@ -27,6 +27,8 @@ from .use_cases.duels import DuelsUseCases
 from .use_cases.events import EventsUseCases
 from .use_cases.economy import EconomyUseCases
 from .use_cases.slots import SlotsUseCases
+from .use_cases.seasons import SeasonUseCases
+from . import season_observation, seasons
 from .use_cases.achievements import AchievementsUseCases
 from .persistence.achievements import AchievementsRepository
 from .persistence import delivery
@@ -72,7 +74,8 @@ class SpyGameService(UseCases):
         self.achievements = AchievementsUseCases(
             self.context, self.achievement_repository
         )
-        self.database.before_commit = self.achievement_repository.drain
+        self.season = SeasonUseCases(self.context)
+        self.database.before_commit = self._project_results
         self.get_achievements = self.achievements.get_achievements
         self.select_achievement_title = self.achievements.select_title
         self.mark_achievements_seen = self.achievements.mark_seen
@@ -130,6 +133,10 @@ class SpyGameService(UseCases):
         self.equip_item = self.economy.equip_item
         self.unequip_item = self.economy.unequip_item
 
+    def _project_results(self, connection):
+        seasons.drain(connection)
+        self.achievement_repository.drain(connection)
+
     async def initialize(self, *, now: datetime | None = None) -> None:
         await self.database.initialize()
         current = now or moscow_now()
@@ -143,10 +150,12 @@ class SpyGameService(UseCases):
             lambda connection: self.repository.lifecycle.reconcile(connection, current),
             immediate=True,
         )
-        await self.database.transaction(
-            lambda connection: self.duel_repository.reconcile(connection, current),
-            immediate=True,
-        )
+
+        def reconcile_season(connection):
+            self.duel_repository.reconcile(connection, current)
+            seasons.close_if_due(connection, current)
+
+        await self.database.transaction(reconcile_season, immediate=True)
 
     async def close(self) -> None:
         await self.database.close()
@@ -227,12 +236,15 @@ class SpyGameService(UseCases):
 
         def prepare(connection):
             self.repository.lifecycle.upsert_members(connection, touches)
-            return self.repository.scheduling.prepare_tick(
+            prepared = self.repository.scheduling.prepare_tick(
                 connection,
                 counts,
                 self.settings.allowed_chat_ids,
                 current,
             )
+            seasons.close_if_due(connection, current)
+            season_observation.observe(connection, current)
+            return prepared
 
         try:
             prepared = await self.database.transaction(prepare, immediate=True)
@@ -431,10 +443,15 @@ class SpyGameService(UseCases):
         economy = self.repository.economy
         # Register the profile and drain achievements via the normal commit hook
         # before opening the read-only snapshot for every field of the dashboard.
-        await self.database.transaction(
-            lambda c: economy.ensure_user(c, user_id, username, display_name, moscow_iso(moscow_now())),
-            immediate=True,
-        )
+        current = moscow_now()
+
+        def prepare(connection):
+            economy.ensure_user(
+                connection, user_id, username, display_name, moscow_iso(current)
+            )
+            self.season.prepare_dashboard(connection, user_id, chat_id, current)
+
+        await self.database.transaction(prepare, immediate=True)
 
         def read(connection):
             return DashboardSnapshot(
@@ -443,10 +460,16 @@ class SpyGameService(UseCases):
                 inventory=economy.get_inventory(connection, user_id),
                 achievements=self.achievement_repository.archive(connection, user_id),
                 leaderboard=economy.get_leaderboard(connection, 10),
-                chat_status=self.repository.lifecycle.get_chat_status(connection, chat_id)
-                if chat_id is not None else None,
+                chat_status=self.repository.lifecycle.get_chat_status(
+                    connection, chat_id
+                )
+                if chat_id is not None
+                else None,
                 slots=self.slots.state_from(connection, user_id, chat_id),
-                reserved_agents=self.repository.death_mission.reserved_agents(connection, user_id),
+                reserved_agents=self.repository.death_mission.reserved_agents(
+                    connection, user_id
+                ),
+                season=self.season.dashboard(connection, user_id, chat_id, current),
             )
 
         return await self.database.snapshot(read)

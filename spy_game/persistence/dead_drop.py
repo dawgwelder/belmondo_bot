@@ -5,6 +5,7 @@ import json
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta
+from ..seasons import entry_closed
 from ..models import (
     ClaimStatus,
     DeadDropGameRun,
@@ -186,6 +187,10 @@ class DeadDropRepository(RepositoryComponent):
             row = self._dead_drop_game_row(connection, token_hash)
             return self._dead_drop_game_run(row, DeadDropGameStatus.READY)
 
+        # A player with an issued session keeps the original timer. A late
+        # newcomer cannot extend the previous week or a season drain again.
+        if entry_closed(connection, event, now):
+            return DeadDropGameRun(DeadDropGameStatus.EXPIRED, event_id=event["id"])
         run_expires_at = now + timedelta(
             seconds=self.settings.dead_drop_game_run_seconds
         )

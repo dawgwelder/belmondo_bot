@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .environment import env_bool, env_int
+from .intercept_puzzles import signal_scenario
 from .models import (
     AgentCost,
     AgentType,
@@ -690,7 +691,7 @@ class SpySettings:
         )
 
     def intercept_scenario(self, scenario_id: str) -> InterceptScenario | None:
-        return next(
+        return signal_scenario(scenario_id) or next(
             (
                 scenario
                 for scenario in self.intercept_scenarios

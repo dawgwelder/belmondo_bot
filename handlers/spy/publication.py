@@ -17,7 +17,9 @@ from spy_game.settings import (
 )
 from .context import _event_lock, _narrator
 from .event_views import (
+    RISK_PREVIEW,
     _claim_keyboard,
+    _cooperative_card,
     _event_keyboard,
     _html5_game_keyboard,
     _recruitment_message_text,
@@ -110,6 +112,19 @@ async def _edit_recruitment_progress(
                     )
 
 
+async def show_cooperative(write, service, event_id, **kwargs):
+    group = await service.events.cooperative_progress(event_id)
+    if group is None:
+        return None
+    amount = service.settings.cooperative_reward_amount
+    try:
+        return await write(**kwargs, **_cooperative_card(group, amount))
+    except BadRequest as error:
+        if "style" not in str(error).lower():
+            raise
+        return await write(**kwargs, **_cooperative_card(group, amount, styled=False))
+
+
 async def publish_spy_event(
     context: ContextTypes.DEFAULT_TYPE,
     event: SpawnEvent,
@@ -195,12 +210,31 @@ async def publish_spy_event(
         and mole_case is not None
         and getattr(webapp, "mole_game_enabled", False)
     )
+    s2 = event.season_id == 2
+    if s2 and is_cooperative:
+        message = await show_cooperative(
+            context.bot.send_message, service, event.event_id, chat_id=event.chat_id
+        )
+        if message is None:
+            raise RuntimeError("cooperative event is no longer available")
+        return message.message_id
     if use_html5:
+        if (
+            s2
+            and is_intercept
+            and not await service.events.set_intercept_mode(event.event_id, "html5")
+        ):
+            raise RuntimeError("intercept publication is no longer available")
         try:
             message = await context.bot.send_game(
                 chat_id=event.chat_id,
                 game_short_name=webapp.settings.game_short_name,
-                reply_markup=_html5_game_keyboard(event.event_type, event.event_id),
+                reply_markup=_html5_game_keyboard(
+                    event.event_type,
+                    event.event_id,
+                    event=event,
+                    settings=getattr(service, "settings", None),
+                ),
             )
             logger.info(
                 "spy_narrative_selected event_id=%s event_type=%s source=html5_game",
@@ -215,6 +249,12 @@ async def publish_spy_event(
                 event.event_id,
                 event.event_type,
             )
+    if (
+        s2
+        and is_intercept
+        and not await service.events.set_intercept_mode(event.event_id, "text")
+    ):
+        raise RuntimeError("intercept text fallback is no longer available")
     if is_death_operation and event.config_id == "death_choice_v1":
         message = await context.bot.send_message(
             chat_id=event.chat_id,
@@ -231,7 +271,7 @@ async def publish_spy_event(
                 [
                     [
                         InlineKeyboardButton(
-                            "Открыть выбор режима",
+                            RISK_PREVIEW if s2 else "Открыть выбор режима",
                             callback_data=f"spy:deathmenu:{event.event_id}",
                         )
                     ]
@@ -287,6 +327,9 @@ async def publish_spy_event(
             f"Поставьте всех агентов: {death_success_percent}% на возврат состава "
             f"×{death_reward_multiplier} и бонус Tier 3."
             if is_death_operation
+            else f"📡 Перехват\n{scenario.prompt}\n\nОдна попытка на игрока. "
+            f"Первый верный ответ принесёт предмет. До {event.expires_at:%H:%M:%S} МСК."
+            if is_intercept and s2
             else "📡 Перехват\nВыберите верную расшифровку сигнала."
             if is_intercept
             else f"🤝 Совместная операция\nНужно участников: {cooperative_required}."

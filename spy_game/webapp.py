@@ -74,6 +74,7 @@ class SpyWebAppServer:
                 web.get(f"{self.BASE_PATH}/", self.index),
                 web.get(f"{self.BASE_PATH}/app.js", self.javascript),
                 web.get(f"{self.BASE_PATH}/slots.js", self.slots_javascript),
+                web.get(f"{self.BASE_PATH}/season.js", self.season_javascript),
                 web.get(f"{self.BASE_PATH}/styles.css", self.styles),
                 web.get(f"{self.BASE_PATH}/game/", self.game),
                 web.get(f"{self.BASE_PATH}/game/game.js", self.game_javascript),
@@ -85,6 +86,7 @@ class SpyWebAppServer:
                 ),
                 web.get(f"{self.BASE_PATH}/health", self.health),
                 web.get(f"{self.BASE_PATH}/api/state", self.state),
+                web.post(f"{self.BASE_PATH}/api/season/action", self.season_action),
                 web.post(f"{self.BASE_PATH}/api/slots/spin", self.slot_spin),
                 web.post(f"{self.BASE_PATH}/api/death/practice", self.death_practice),
                 web.post(
@@ -219,6 +221,11 @@ class SpyWebAppServer:
             headers=self._static_headers("public, max-age=300"),
         )
 
+    async def season_javascript(self, request: web.Request) -> web.Response:
+        return web.FileResponse(
+            self.ASSETS / "season.js", headers=self._static_headers("no-store")
+        )
+
     async def styles(self, request: web.Request) -> web.Response:
         return web.FileResponse(
             self.ASSETS / "styles.css",
@@ -319,7 +326,7 @@ class SpyWebAppServer:
             for chat in chats:
                 if chat_handle(self.bot_token, user.user_id, chat.chat_id) == selected:
                     return chat.chat_id
-        if user.start_param:
+        if user.start_param and not user.start_param.startswith("s2_"):
             try:
                 hinted = self.signer.verify(user.start_param)
             except WebAppAuthError as error:
@@ -357,6 +364,29 @@ class SpyWebAppServer:
                 ),
             )
         )
+
+    async def season_action(self, request: web.Request) -> web.Response:
+        identity = await self._authenticate(request, require_chat=True)
+        data = await self._json_object(request)
+        week, action, choice = (data.get(key) for key in ("week", "action", "choice"))
+        if (
+            type(week) is not int
+            or not 1 <= week <= 6
+            or action not in ("role", "answer", "vote")
+            or not isinstance(choice, str)
+            or not re.fullmatch(r"[a-z0-9_]{1,24}", choice)
+        ):
+            raise web.HTTPBadRequest(text="Проверьте номер дела и выбранное действие.")
+        status = await self.service.season.action(
+            user_id=identity.user.user_id,
+            chat_id=identity.chat_id,
+            username=identity.user.username,
+            display_name=identity.user.display_name,
+            week=week,
+            action=action,
+            choice=choice,
+        )
+        return self._json_response({"ok": status == "ok", "status": status})
 
     async def achievement_title(self, request: web.Request) -> web.Response:
         identity = await self._authenticate(request, require_chat=False)
@@ -561,7 +591,7 @@ class SpyWebAppServer:
         self._limit_game_request(request, read=True)
         game_type, result = await self._game_session(request)
         if game_type == "death_operation":
-            return self._json_response(presenters.death_payload(result))
+            return self._json_response(presenters.death_payload(result, self.settings.launch_url))
         if game_type == "intercept":
             return self._json_response(presenters.intercept_game_payload(result))
         if game_type == "find_mole":
@@ -570,9 +600,17 @@ class SpyWebAppServer:
 
     async def game_death_action(self, request: web.Request) -> web.Response:
         self._limit_game_request(request)
-        game_type, _ = await self._game_session(request)
+        game_type, run = await self._game_session(request)
         if game_type != "death_operation":
             raise web.HTTPBadRequest(text="Это не Смертельная операция")
+        if request.match_info["action"] == "view":
+            if (
+                run.status == "preview"
+                and not run.payload.get("practice")
+                and run.run_id
+            ):
+                await self.service.missions.mark_preview_seen(run.run_id)
+            return self._json_response({"ok": True})
         payload = await self._json_object(request)
         try:
             result = await self.service.mutate_death_mission(
@@ -584,7 +622,9 @@ class SpyWebAppServer:
             )
         except (TypeError, ValueError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
-        return self._json_response(presenters.death_payload(result))
+        return self._json_response(
+            presenters.death_payload(result, self.settings.launch_url)
+        )
 
     async def death_practice(self, request: web.Request) -> web.Response:
         identity = await self._authenticate(request, require_chat=True)

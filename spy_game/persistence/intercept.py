@@ -28,6 +28,24 @@ class InterceptRepository(RepositoryComponent):
         self.economy = economy
         self.lifecycle = lifecycle
 
+    @staticmethod
+    def set_mode(connection, event_id: str, mode: str) -> bool:
+        """Pin the Telegram transport before sending, including a text fallback."""
+        if mode not in {"html5", "text"}:
+            raise ValueError("invalid intercept mode")
+        return (
+            connection.execute(
+                """UPDATE game_events SET payload_json=json_set(payload_json, '$.mode', ?)
+               WHERE id=? AND season_id=2 AND event_type='intercept'
+                 AND message_id IS NULL AND status='active'
+                 AND (json_extract(payload_json, '$.mode')=?
+                      OR NOT EXISTS (SELECT 1 FROM event_history h
+                                     WHERE h.event_id=game_events.id AND h.user_id IS NOT NULL))""",
+                (mode, event_id, mode),
+            ).rowcount
+            == 1
+        )
+
     def answer_intercept(
         self,
         connection: sqlite3.Connection,
@@ -72,20 +90,31 @@ class InterceptRepository(RepositoryComponent):
         }:
             return InterceptResult(InterceptStatus.INVALID_CHOICE, event_id)
 
+        personal = event["season_id"] == 2
+        if personal:
+            if connection.execute(
+                """SELECT 1 FROM event_history WHERE event_id=? AND user_id=?
+                   UNION ALL SELECT 1 FROM intercept_game_runs WHERE event_id=? AND user_id=?""",
+                (event_id, user_id, event_id, user_id),
+            ).fetchone():
+                return InterceptResult(InterceptStatus.ALREADY_PLAYED, event_id)
+            if payload.get("mode", "text") != "text":
+                return InterceptResult(InterceptStatus.INVALID_CHOICE, event_id)
         self.economy.ensure_user(connection, user_id, username, display_name, now_value)
-        claimed = connection.execute(
-            """
-            UPDATE game_events
-            SET status = 'resolved', winner_user_id = ?, resolved_at = ?
-            WHERE id = ? AND chat_id = ? AND event_type = 'intercept'
-              AND status = 'active' AND expires_at > ?
-            """,
-            (user_id, now_value, event_id, chat_id, now_value),
-        )
-        if claimed.rowcount != 1:
-            return InterceptResult(InterceptStatus.ALREADY_RESOLVED, event_id)
-
         correct = choice_id == scenario.correct_option_id
+        channel_open = personal and not correct
+        if not channel_open:
+            claimed = connection.execute(
+                """
+                UPDATE game_events
+                SET status = 'resolved', winner_user_id = ?, resolved_at = ?
+                WHERE id = ? AND chat_id = ? AND event_type = 'intercept'
+                  AND status = 'active' AND expires_at > ?
+                """,
+                (user_id, now_value, event_id, chat_id, now_value),
+            )
+            if claimed.rowcount != 1:
+                return InterceptResult(InterceptStatus.ALREADY_RESOLVED, event_id)
         reward = None
         if correct:
             reward = DropReward(
@@ -120,7 +149,9 @@ class InterceptRepository(RepositoryComponent):
             ) VALUES (?, ?, ?, ?, 'intercept', ?, ?, ?, ?, ?, ?)
             """,
             (
-                f"intercept:{event_id}",
+                f"intercept:{event_id}:{user_id}"
+                if personal
+                else f"intercept:{event_id}",
                 event_id,
                 chat_id,
                 user_id,
@@ -138,7 +169,8 @@ class InterceptRepository(RepositoryComponent):
             InterceptStatus.CORRECT if correct else InterceptStatus.INCORRECT,
             event_id,
             reward=reward,
-            winner_user_id=user_id,
+            winner_user_id=None if channel_open else user_id,
+            channel_open=channel_open,
         )
 
     def start_intercept_game(
@@ -189,6 +221,16 @@ class InterceptRepository(RepositoryComponent):
         scenario = self.settings.intercept_scenario(payload.get("config_id", ""))
         if scenario is None:
             return InterceptGameRun(InterceptGameStatus.NOT_FOUND)
+        if event["season_id"] == 2:
+            if connection.execute(
+                "SELECT 1 FROM event_history WHERE event_id=? AND user_id=?",
+                (event["id"], user_id),
+            ).fetchone():
+                return InterceptGameRun(
+                    InterceptGameStatus.ALREADY_PLAYED, event_id=event["id"]
+                )
+            if payload.get("mode") != "html5":
+                return InterceptGameRun(InterceptGameStatus.NOT_FOUND)
 
         self.economy.ensure_user(connection, user_id, username, display_name, now_value)
         existing = connection.execute(
@@ -225,7 +267,7 @@ class InterceptRepository(RepositoryComponent):
             )
             return self._intercept_game_run(
                 existing,
-                self._format_intercept_game_prompt(scenario.prompt),
+                self._intercept_prompt(event["payload_json"]),
                 InterceptGameStatus.READY,
                 launch_token=None,
             )
@@ -259,7 +301,7 @@ class InterceptRepository(RepositoryComponent):
         ).fetchone()
         return self._intercept_game_run(
             row,
-            self._format_intercept_game_prompt(scenario.prompt),
+            self._intercept_prompt(event["payload_json"]),
             InterceptGameStatus.READY,
             launch_token=None,
         )
@@ -483,9 +525,13 @@ class InterceptRepository(RepositoryComponent):
         except json.JSONDecodeError:
             return None
         scenario = self.settings.intercept_scenario(scenario_id)
-        return self._format_intercept_game_prompt(scenario.prompt) if scenario else None
-
-    def _format_intercept_game_prompt(self, prompt: str) -> str:
+        if scenario is None:
+            return None
+        prompt = (
+            "Первый успешный перехват принесёт предмет."
+            if scenario_id.startswith("signal_v2_")
+            else scenario.prompt
+        )
         return (
             f"{prompt} Настройте приёмник и восстановите "
             f"{self.settings.intercept_game_rounds} фрагментов передачи."

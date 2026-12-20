@@ -11,6 +11,20 @@ from .context import _service
 from .formatting import _display_name, _public_label
 
 
+async def handle_brief(update, context, category, value):
+    if category == "brief_intercept":
+        text = (
+            "Подстройте частоту и фиксируйте чистые сигналы. Одна попытка на игрока. "
+            "Время ограничено остатком события. Первый успешный перехват принесёт предмет."
+        )
+    else:
+        text = (
+            "Подберите код по подсказкам о совпадениях. Попытки без ограничения до конца таймера. "
+            "Первый верный код открывает тайник. Внутри может быть предмет, агенты или ничего."
+        )
+    await update.callback_query.answer(text, show_alert=True)
+
+
 async def handle_mole(
     update: Update, context: ContextTypes.DEFAULT_TYPE, category: str, value: str
 ) -> None:
@@ -153,7 +167,14 @@ async def handle_intercept(
             show_alert=True,
         )
         return
-    if result.status in {InterceptStatus.CORRECT, InterceptStatus.INCORRECT}:
+    if result.status is InterceptStatus.ALREADY_PLAYED:
+        await query.answer("Ваша попытка уже использована.", show_alert=True)
+    elif result.channel_open:
+        await query.answer(
+            "Ошибка. Ваша попытка завершена. Другие игроки могут продолжить.",
+            show_alert=True,
+        )
+    elif result.status in {InterceptStatus.CORRECT, InterceptStatus.INCORRECT}:
         if result.status is InterceptStatus.CORRECT:
             item = ITEM_TYPES[result.reward.reward_id]
             answer = f"Верно: {item.display_name} зачислен."

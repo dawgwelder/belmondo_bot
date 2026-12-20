@@ -1,6 +1,7 @@
 """Spy Clicker html5 use cases and transaction boundaries."""
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 from dataclasses import replace
@@ -16,6 +17,9 @@ from ..models import (
 )
 from .base import UseCases, moscow_now, UseCaseContext
 from .missions import MissionsUseCases
+
+
+logger = logging.getLogger("Belmondo Logger")
 
 
 class Html5UseCases(UseCases):
@@ -93,6 +97,7 @@ class Html5UseCases(UseCases):
         if event_type == "find_mole":
             return await self.start_find_mole_game(**arguments)
         if event_type == "death_operation":
+            logger.info("spy_death_funnel stage=click transport=html5")
             return await self.missions.start_death_mission(**arguments)
         return InterceptGameRun(InterceptGameStatus.NOT_FOUND)
 

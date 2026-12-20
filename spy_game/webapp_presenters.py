@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from math import ceil
 
 from time_utils import moscow_now
@@ -10,6 +11,24 @@ from .equipment import EQUIPMENT_EXCHANGE_RULE
 from .models import DashboardSnapshot, DeadDropGameRun, FindMoleGameRun, InterceptGameRun
 from .settings import AGENT_TYPES, ITEM_TYPES, SpySettings
 from .webapp_support import RequestIdentity
+
+EVENT_NAMES = {
+    "recruitment": "Набор",
+    "dead_drop": "Тайник",
+    "intercept": "Перехват",
+    "cooperative_operation": "Совместная операция",
+    "chase": "Погоня",
+    "handler": "Куратор",
+    "npc": "Специальная встреча",
+    "death_operation": "Смертельная операция",
+    "find_mole": "Найти крота",
+}
+
+
+def remaining_ms(expires):
+    return (
+        max(0, ceil((expires - moscow_now()).total_seconds() * 1000)) if expires else 0
+    )
 
 
 def chat_options(
@@ -53,6 +72,7 @@ def state_payload(
         "counterintelligence": "Контрразведка",
     }
     return {
+        "season": snapshot.season,
         "slots": snapshot.slots,
         "achievements": snapshot.achievements,
         "profile": {
@@ -128,9 +148,7 @@ def state_payload(
             "required_reputation": (
                 0
                 if agency_at_cap
-                else settings.agency_reputation_requirement(
-                    profile.agency_level
-                )
+                else settings.agency_reputation_requirement(profile.agency_level)
             ),
             "costs": agent_costs(agency_costs),
             "rare_bonus_percent": min(
@@ -158,6 +176,13 @@ def state_payload(
             "activity_score": chat_status.activity_score if chat_status else None,
             "activity_profile": chat_status.activity_profile if chat_status else None,
             "active_event": bool(chat_status and chat_status.active_event_id),
+            "event_type": EVENT_NAMES.get(chat_status.active_event_type)
+            if chat_status
+            else None,
+            "remaining_ms": remaining_ms(chat_status.active_event_expires_at)
+            if chat_status
+            else 0,
+            "story_summary": chat_status.story_summary if chat_status else None,
         },
     }
 
@@ -228,7 +253,7 @@ def _game_deadline(result) -> dict:
     expires = result.expires_at
     return {
         "expires_at": expires.isoformat() if expires else None,
-        "remaining_ms": max(0, ceil((expires - moscow_now()).total_seconds() * 1000)) if expires else 0,
+        "remaining_ms": remaining_ms(expires),
     }
 
 
@@ -353,8 +378,11 @@ def find_mole_game_payload(result: FindMoleGameRun) -> dict:
     }
 
 
-def death_payload(result):
+def death_payload(result, launch_url=None):
     """The HTML5 client renders structured state; Telegram copy stays server-side."""
     payload = dict(result.payload)
     payload.pop("text", None)
+    if payload.get("expires_at"):
+        payload["remaining_ms"] = remaining_ms(datetime.fromisoformat(payload["expires_at"]))
+    payload["launch_url"] = launch_url
     return payload

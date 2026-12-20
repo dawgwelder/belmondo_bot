@@ -17,11 +17,23 @@ from .formatting import (
 def _menu_keyboard(
     profile: Profile,
     webapp_url: str | None = None,
+    season: bool = False,
 ) -> InlineKeyboardMarkup:
     rows = []
     if webapp_url:
         rows.append(
             [InlineKeyboardButton("🗄 Открыть оперативный центр", url=webapp_url)]
+        )
+    if season:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "📡 Дело недели",
+                    callback_data="spy:s2:case",
+                    api_kwargs={"style": "primary"},
+                ),
+                InlineKeyboardButton("Мой вклад", callback_data="spy:s2:mine"),
+            ]
         )
     rows.extend(
         [
@@ -346,7 +358,7 @@ def build_leaderboard_blocks(entries) -> list[dict]:
     lines = [
         (
             f"{entry.rank}. {entry.display_name} — сеть {entry.total_agents}, "
-            f"Tier 3: {entry.rare_agents}, репутация {entry.reputation}, "
+            f"Tier 3+: {entry.rare_agents}, репутация {entry.reputation}, "
             f"служба {entry.agency_level}"
         )
         for entry in entries
@@ -359,6 +371,6 @@ def build_leaderboard_blocks(entries) -> list[dict]:
         },
         {
             "type": "footer",
-            "text": "Порядок: уровень службы, репутация, Tier 3, общий состав.",
+            "text": "Порядок: уровень службы, репутация, Tier 3+, общий состав.",
         },
     ]

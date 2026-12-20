@@ -236,16 +236,26 @@ class LifecycleRepository(RepositoryComponent):
         now_value = _iso(now)
         cursor = connection.execute(
             """
-            UPDATE game_events SET message_id = ?
+            UPDATE game_events SET message_id = ?, published_at = ?
             WHERE id = ? AND status = 'active' AND message_id IS NULL AND expires_at > ?
               AND EXISTS (
                   SELECT 1 FROM chat_state c
                   WHERE c.chat_id = game_events.chat_id AND c.enabled = 1
               )
             """,
-            (message_id, event_id, now_value),
+            (message_id, now_value, event_id, now_value),
         )
         if cursor.rowcount != 1:
+            # A user may have finished the operation between send and attach.
+            # Record the confirmed message for scoring, but still remove its keyboard.
+            connection.execute(
+                """UPDATE game_events SET message_id=?, published_at=?
+                   WHERE id=? AND season_id=2 AND message_id IS NULL
+                   AND status IN ('resolved','expired')
+                   AND EXISTS (SELECT 1 FROM event_history h
+                       WHERE h.event_id=game_events.id AND h.user_id IS NOT NULL)""",
+                (message_id, now_value, event_id),
+            )
             return False
         connection.execute(
             """UPDATE chat_state
@@ -500,7 +510,7 @@ class LifecycleRepository(RepositoryComponent):
         ).fetchone()
         active = connection.execute(
             """
-            SELECT id, expires_at FROM game_events
+            SELECT id, expires_at, event_type FROM game_events
             WHERE chat_id = ? AND status = 'active'
             ORDER BY created_at DESC LIMIT 1
             """,
@@ -516,6 +526,7 @@ class LifecycleRepository(RepositoryComponent):
             activity_score=float(chat["activity_score"]) if chat else 0.0,
             next_event_at=_datetime(chat["next_event_at"]) if chat else None,
             active_event_id=active["id"] if active else None,
+            active_event_type=active["event_type"] if active else None,
             active_event_expires_at=_datetime(active["expires_at"]) if active else None,
             activity_profile=(
                 chat["activity_profile"]

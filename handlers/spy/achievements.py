@@ -83,7 +83,9 @@ async def send_archive(update, context, page=0, *, edit=False):
 async def handle_archive(update, context, category, value):
     query = update.callback_query
     service = _service(context)
-    if not service.chat_is_available(update.effective_chat.id):
+    if getattr(
+        update.effective_chat, "type", None
+    ) != "private" and not service.chat_is_available(update.effective_chat.id):
         await query.answer("Игра недоступна в этом чате.", show_alert=True)
         return
     owner, _, argument = value.partition("_")

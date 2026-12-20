@@ -125,12 +125,14 @@ class EconomyRepository(RepositoryComponent):
         )
         return Inventory(items, equipped, self.settings.equipment_slots)
 
+    @staticmethod
     def get_leaderboard(
-        self,
         connection: sqlite3.Connection,
         limit: int,
+        *,
+        rare_agents: tuple[str, ...] | None = None,
     ) -> tuple[LeaderboardEntry, ...]:
-        rare_agents = tuple(
+        rare_agents = rare_agents or tuple(
             agent_id for agent_id, agent in AGENT_TYPES.items() if agent.tier >= 3
         )
         placeholders = ",".join("?" for _ in rare_agents)
@@ -159,7 +161,7 @@ class EconomyRepository(RepositoryComponent):
             LeaderboardEntry(
                 rank=index,
                 user_id=row["user_id"],
-                display_name=self.user_label(row["username"], None),
+                display_name=EconomyRepository.user_label(row["username"], None),
                 total_agents=row["total_agents"],
                 rare_agents=row["rare_agents"],
                 reputation=row["reputation"],

@@ -861,7 +861,9 @@ async def test_text_mission_preserves_html5_session_and_checks_specialist_owner_
     for old in (data, data.replace("do_force:saboteur", "askextract")):
         stale = await press(old, "stale")
         assert "другом окне" in stale.answer.await_args.args[0]
-        assert json.loads((await server.game_state(request)).text) == after
+        replay = json.loads((await server.game_state(request)).text)
+        assert 0 < replay["remaining_ms"] <= after["remaining_ms"]
+        assert replay == {**after, "remaining_ms": replay["remaining_ms"]}
 
 
 @pytest.mark.asyncio

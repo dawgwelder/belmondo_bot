@@ -9,6 +9,17 @@ from .base import UseCases, moscow_now
 
 
 class MissionsUseCases(UseCases):
+
+    async def mark_preview_seen(self, run_id):
+        await self.database.transaction(
+            lambda c: c.execute(
+                """UPDATE death_mission_runs SET preview_seen=1
+                   WHERE id=? AND status='preview' AND preview_seen=0""",
+                (run_id,),
+            ).rowcount,
+            immediate=True,
+        )
+
     async def start_death_practice(self, *, user_id, chat_id, username, display_name, now=None):
         token = secrets.token_urlsafe(32)
         result = await self.database.transaction(

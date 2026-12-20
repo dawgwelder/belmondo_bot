@@ -41,7 +41,7 @@ const find = (node, pred) => all(node, pred)[0];
 const has = (node, cls) => node.classList.contains(cls);
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(api, initial, { reducedMotion = false } = {}) {
+function setup(api, initial, { reducedMotion = false, now = () => 0 } = {}) {
   const nodes = new Map();
   const timeouts = new Map();
   const delays = new Map();
@@ -62,7 +62,7 @@ function setup(api, initial, { reducedMotion = false } = {}) {
     addEventListener(name, fn) { listeners[name] = fn; },
   };
   vm.runInNewContext(fs.readFileSync("spy_game/webapp_static/death.js", "utf8"), {
-    window, document, crypto: { randomUUID }, Set, Date, JSON, Math, String, Boolean, console,
+    window, document, crypto: { randomUUID }, performance: { now }, Set, Date, JSON, Math, String, Boolean, console,
   });
   window.startDeathMission(initial, api);
   const root = () => nodes.get("death-mission");
@@ -112,6 +112,43 @@ const run = (overrides = {}, missionOverrides = {}) => ({
   status: "in_run", revision: 3, mode: "mission", tactic: "balanced", bonus: "tier3", expires_at: "2030-01-01T00:00:00Z",
   stake: preview.stake, extraction: preview.extraction, rules: preview.rules, tactics: preview.tactics,
   mission: mission(missionOverrides), ...overrides,
+});
+
+test("mission clock ignores the handset date and resyncs on return without a new revision", async () => {
+  let elapsed = 0;
+  const state = run({expires_at: "2001-01-01T00:00:00Z", remaining_ms: 65000});
+  const ui = setup(async () => ({...state, remaining_ms: 12000}), state, {now: () => elapsed});
+  const timer = ui.nodes.get("timer");
+  assert.equal(timer.textContent, "1:05");
+  ui.document.hidden = true;
+  ui.listeners.visibilitychange();
+  elapsed += 2000;
+  await ui.runPoll();
+  assert.equal(timer.textContent, "1:03");
+  ui.document.hidden = false;
+  ui.listeners.visibilitychange();
+  await flush();
+  assert.equal(timer.textContent, "0:12");
+  assert.equal(has(timer, "urgent"), true);
+});
+
+test("only a real stake preview logs its first render and a failed receipt does not block the player", async () => {
+  const views = [];
+  const api = async (path, options) => {
+    if (path === "death/view") {
+      views.push(JSON.parse(options.body));
+      throw new Error("offline");
+    }
+    return {...preview, remaining_ms:30000};
+  };
+  const ui = setup(api, {...preview, remaining_ms:45000});
+  await ui.runPoll();
+  await flush();
+  assert.deepEqual(views, [{}]);
+  assert.equal(ui.button("Пойти на миссию лично").disabled, false);
+  setup(api, run({practice:true, remaining_ms:30000}));
+  setup(api, run({remaining_ms:30000}));
+  assert.deepEqual(views, [{}]);
 });
 
 function percentageMove(roll = 25, status = "in_run") {

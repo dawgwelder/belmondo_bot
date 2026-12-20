@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from time_utils import MOSCOW, moscow_iso as _iso
 
 from .models import DuelWager, DuelWagerStatus
+from .seasons import paused
 from .settings import SpySettings
 
 
@@ -53,7 +54,7 @@ class SpyDuelRepository:
             "SELECT enabled FROM chat_state WHERE chat_id = ?",
             (chat_id,),
         ).fetchone()
-        if chat is None or not chat["enabled"]:
+        if chat is None or not chat["enabled"] or paused(connection, now):
             return DuelWager(
                 DuelWagerStatus.DISABLED,
                 duel_id,

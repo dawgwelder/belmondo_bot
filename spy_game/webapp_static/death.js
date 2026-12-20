@@ -57,6 +57,7 @@ window.startDeathMission = (initial, api) => {
   let ui = {};
   let panelKey = null;
   let revealTimer = null;
+  let deadline = null;
 
   document.title = "Смертельная операция · Spy Clicker";
   document.getElementById("operation-title").textContent = "Смертельная операция";
@@ -132,11 +133,17 @@ window.startDeathMission = (initial, api) => {
       model.pending = null;
       model.confirmation = null;
       model.previous = before;
-      if (!Number.isInteger(result.revision) || result.revision >= model.state.revision) model.state = result;
+      if (!Number.isInteger(result.revision) || result.revision >= model.state.revision) {
+        model.state = result;
+        syncClock(result);
+      }
       // A replay can return an older revision. Always recover the latest view.
       try {
         const latest = await api("state");
-        if (latest.revision >= model.state.revision) model.state = latest;
+        if (latest.revision >= model.state.revision) {
+          model.state = latest;
+          syncClock(latest);
+        }
       } catch (error) {
         if (error?.status === 401) return expireSession();
         // A temporary read error still leaves the saved response usable.
@@ -435,6 +442,8 @@ window.startDeathMission = (initial, api) => {
     ui.stakeList.replaceChildren(bundleList(state.stake));
     ui.stakeHeading.textContent = "СТАВКА · ВСЯ ДОСТУПНАЯ СЕТЬ";
     ui.stakeDetails.replaceChildren();
+    const total = (state.stake || []).reduce((sum, agent) => sum + agent.amount, 0);
+    ui.stakeDetails.append(el("p", "warning", `Под ставку пойдут все доступные агенты (${total}). При гибели вы потеряете их всех. Предметы и экипировка останутся. Просмотр бесплатный.`));
     (state.specialists || []).forEach((agent) => ui.stakeDetails.append(el("p", "support-note", `${agent.emoji} ${agent.name}: ${agent.ability}, −${agent.reduction} п.п. риска, 1 заряд.`)));
     if (state.victory) ui.stakeDetails.append(el("p", "small", `✓ Личная миссия вернёт при победе: ${bundleText(state.victory)}. Бонус — ниже.`));
     ui.extraction.textContent = `🪂 Эвакуация после узла 3 вернёт: ${bundleText(state.extraction)}`;
@@ -499,7 +508,9 @@ window.startDeathMission = (initial, api) => {
       ui.summaryBody.append(el("p", null, `Успех ${state.rules.all_in_percent}%: сеть ×${state.rules.multiplier} и один Tier 3. Провал: ставка потеряна.`));
     }
     ui.summaryBody.append(el("p", "eyebrow", "ОТПРАВЛЯЕТСЯ"), bundleList(state.stake));
-    ui.summaryBody.append(el("p", "muted small", `🪂 Эвакуация вернёт: ${bundleText(state.extraction)}`));
+    ui.summaryBody.append(el("p", "muted small", state.mode === "mission"
+      ? `🪂 Эвакуация вернёт: ${bundleText(state.extraction)}`
+      : "Мгновенный исход. Эвакуация недоступна."));
     ui.summaryBody.append(el("p", "warning", "Подтверждение отправляет сеть на задание. Назад вернуть ставку нельзя."));
     ui.actions.replaceChildren(track(holdButton()), track(button("Назад к выбору", "secondary-button", () => send("back"))));
   }
@@ -964,9 +975,14 @@ window.startDeathMission = (initial, api) => {
     document.getElementById("death-result-check").replaceChildren(...(check ? [checkCard(check)] : []));
     document.getElementById("result-score").textContent = "";
     document.getElementById("reward").textContent = "";
-    const back = el("a", "secondary-button return-to-center", "← В Центр · новая тренировка");
-    back.href = "../";
-    document.getElementById("reward").append(back);
+    const center = state.launch_url || initial.launch_url;
+    if (center) {
+      const back = el("a", "secondary-button return-to-center", "← В оперативный центр");
+      back.href = center;
+      document.getElementById("reward").append(back);
+    } else {
+      document.getElementById("reward").textContent = "Чтобы открыть штаб, отправьте /spy в игровом чате.";
+    }
     const death = document.getElementById("death-mission");
     const resultScreen = document.getElementById("result");
     if (model.holding) window.clearTimeout(model.holding);
@@ -981,16 +997,25 @@ window.startDeathMission = (initial, api) => {
 
   // ---- boot ---------------------------------------------------------------
 
-  render();
-  document.addEventListener?.("visibilitychange", () => { if (document.hidden) finishReveal(); });
-  const timer = window.setInterval(async () => {
-    const state = model.state;
-    const remaining = Math.max(0, Math.ceil((Date.parse(state.expires_at) - Date.now()) / 1000));
+  // The phone's clock may be wrong. Only a fresh server response sets the deadline.
+  function syncClock(state) {
+    deadline = Number.isFinite(state.remaining_ms) ? performance.now() + state.remaining_ms : null;
+    drawClock();
+  }
+
+  function drawClock() {
     const timerNode = document.getElementById("timer");
-    timerNode.textContent = TERMINAL.has(state.status) ? "—" : `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`;
-    if (timerNode.classList) timerNode.classList.toggle("urgent", !TERMINAL.has(state.status) && remaining <= 60);
-    if (TERMINAL.has(state.status)) { if (!model.reveal) window.clearInterval(timer); return; }
-    if (locked() || model.holding) return;
+    const running = deadline !== null && !TERMINAL.has(model.state.status);
+    const remaining = running ? Math.max(0, Math.ceil((deadline - performance.now()) / 1000)) : 0;
+    timerNode.textContent = running ? `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}` : "—";
+    timerNode.classList?.toggle("urgent", running && remaining <= 60);
+  }
+
+  let polling = false;
+  async function poll() {
+    if (TERMINAL.has(model.state.status)) { if (!model.reveal) window.clearInterval(timer); return; }
+    if (document.hidden || polling || locked() || model.holding) return;
+    polling = true;
     try {
       const latest = await api("state");
       // A slow poll must not overwrite a mutation that started meanwhile.
@@ -1003,10 +1028,30 @@ window.startDeathMission = (initial, api) => {
           model.confirmation = null;
           render();
         }
+        syncClock(latest);
       }
     } catch (error) {
       if (error?.status === 401 && !locked() && !model.holding) expireSession();
       // Other errors are retried on the next tick.
+    } finally {
+      polling = false;
     }
-  }, 2000);
+  }
+
+  render();
+  syncClock(initial);
+  if (initial.status === "preview" && !initial.practice && Number.isFinite(initial.remaining_ms)) {
+    // Delivery diagnostics are best effort and must never hold up a stake or a move.
+    api("death/view", {method: "POST", body: "{}"}).catch(() => {});
+  }
+  document.addEventListener?.("visibilitychange", () => {
+    if (document.hidden) finishReveal();
+    else poll();
+  });
+  let refreshTick = false;
+  const timer = window.setInterval(() => {
+    drawClock();
+    refreshTick = !refreshTick;
+    if (refreshTick) return poll();
+  }, 1000);
 };

@@ -173,7 +173,6 @@ class EventsUseCases(UseCases):
     ) -> InterceptResult:
         if not self.chat_is_available(chat_id):
             return InterceptResult(InterceptStatus.DISABLED, event_id)
-        current = now or moscow_now()
         return await self.database.transaction(
             lambda connection: self.repository.intercept.answer_intercept(
                 connection,
@@ -183,9 +182,24 @@ class EventsUseCases(UseCases):
                 user_id,
                 username,
                 display_name,
-                current,
+                now or moscow_now(),
             ),
             immediate=True,
+        )
+
+    async def set_intercept_mode(self, event_id: str, mode: str) -> bool:
+        return await self.database.transaction(
+            lambda connection: self.repository.intercept.set_mode(
+                connection, event_id, mode
+            ),
+            immediate=True,
+        )
+
+    async def cooperative_progress(self, event_id: str) -> CooperativeResult | None:
+        return await self.database.snapshot(
+            lambda connection: self.repository.cooperative.progress(
+                connection, event_id
+            )
         )
 
     async def contribute_cooperative(
@@ -196,11 +210,11 @@ class EventsUseCases(UseCases):
         user_id: int,
         username: str | None,
         display_name: str | None,
+        pair_exit: bool = False,
         now: datetime | None = None,
     ) -> CooperativeResult:
         if not self.chat_is_available(chat_id):
             return CooperativeResult(CooperativeStatus.DISABLED, event_id)
-        current = now or moscow_now()
         return await self.database.transaction(
             lambda connection: self.repository.cooperative.contribute_cooperative(
                 connection,
@@ -209,7 +223,8 @@ class EventsUseCases(UseCases):
                 user_id,
                 username,
                 display_name,
-                current,
+                now or moscow_now(),
+                pair_exit=pair_exit,
             ),
             immediate=True,
         )

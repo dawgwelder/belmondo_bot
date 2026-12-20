@@ -5,15 +5,17 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function intercept(skew) {
+function intercept(skew, payload = {}) {
   const nodes = new Map(), calls = [], listeners = {};
   const document = {
     hidden:false,
     addEventListener(name, fn) { listeners[name] = fn; },
     querySelectorAll: () => [],
+    createElement() { return { append() {} }; },
     getElementById(id) {
       if (!nodes.has(id)) nodes.set(id, {
         addEventListener(name, fn) { this[name] = fn; },
+        appendChild() {}, replaceChildren() {},
         style:{setProperty() {}}, classList:{add(){}, remove(){}, toggle(){}},
       });
       return nodes.get(id);
@@ -30,6 +32,7 @@ function intercept(skew) {
     return {ok:true, json:async()=>({
       game_type:"intercept", status, targets:[25], success_score:1000,
       expires_at:new Date(45000).toISOString(), remaining_ms:serverRemaining,
+      ...payload,
     })};
   }
   class PhoneClock extends Date { static now() { return elapsed + skew; } }
@@ -46,6 +49,14 @@ function intercept(skew) {
     advance(ms, remaining) { elapsed += ms; serverRemaining = remaining; tick?.(); },
   };
 }
+
+test("the first dead-drop hint is an example, not a submitted code", async () => {
+  const game = intercept(0, {game_type:"dead_drop", code_length:3, attempts:[]});
+  await flush();
+  assert.match(game.nodes.get("code-feedback").textContent, /Пример.*1 на месте.*1 не на месте/);
+  assert.equal(game.nodes.get("attempts").textContent, "Проверено кодов: 0");
+  assert.equal(game.calls.length, 1);
+});
 
 for (const skew of [-60000, 60000]) {
   test(`phone offset ${skew} ms and a hidden tab cannot spend an empty attempt`, async () => {

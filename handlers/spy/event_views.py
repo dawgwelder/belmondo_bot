@@ -4,7 +4,8 @@ from __future__ import annotations
 import math
 from datetime import datetime
 from telegram import CallbackGame, InlineKeyboardButton, InlineKeyboardMarkup
-from spy_game.models import RecruitmentProgress, SpawnEvent
+from spy_game.intercept_puzzles import signal_scenario
+from spy_game.models import CooperativeResult, RecruitmentProgress, SpawnEvent
 from spy_game.narrator import EventNarrative
 from spy_game.settings import (
     DEFAULT_HANDLER_RECIPES,
@@ -20,6 +21,46 @@ def _claim_keyboard(event_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton("Завербовать", callback_data=f"spy:claim:{event_id}")]]
     )
+
+
+RISK_PREVIEW = "Оценить риск · без списания"
+
+
+def _cooperative_card(group: CooperativeResult, amount: int, *, styled=True) -> dict:
+    count = group.contributions
+    title = f"🤝 Передача пакета · {count}/{group.required_contributions}"
+    rows = [
+        [
+            InlineKeyboardButton(
+                "Войти в группу",
+                callback_data=f"spy:cooperate:{group.event_id}",
+                api_kwargs={"style": "primary"} if styled else None,
+            )
+        ]
+    ]
+    lines = [
+        title,
+        f"Соберите группу до {group.expires_at:%H:%M:%S} МСК.",
+        f"Награда каждому · 🕵️ ×{amount}, с рацией ещё один.",
+    ]
+    if group.ranked:
+        lines.append("За полную группу ещё 2 очка сезона до недельного лимита.")
+    if count == 2 and group.exit_opens_at:
+        lines[0] += " · ждём третьего"
+        lines += [
+            f"Отход с {group.exit_opens_at:%H:%M:%S} МСК · {group.exit_votes}/2",
+            "Если оба согласны, каждому по одному осведомителю. "
+            "Без очков сезона и расхода рации. Голос нельзя отозвать.",
+        ]
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"Уйти вдвоём · {group.exit_votes}/2",
+                    callback_data=f"spy:pairexit:{group.event_id}",
+                )
+            ]
+        )
+    return {"text": "\n".join(lines), "reply_markup": InlineKeyboardMarkup(rows)}
 
 
 def _event_keyboard(
@@ -38,7 +79,9 @@ def _event_keyboard(
             [
                 [
                     InlineKeyboardButton(
-                        "Обыскать тайник",
+                        "Быстрый обыск · только добыча"
+                        if event.season_id == 2
+                        else "Обыскать тайник",
                         callback_data=f"spy:search:{event.event_id}",
                     )
                 ]
@@ -49,7 +92,9 @@ def _event_keyboard(
             [
                 [
                     InlineKeyboardButton(
-                        "Выбрать: all-in или личная миссия",
+                        RISK_PREVIEW
+                        if event.season_id == 2
+                        else "Выбрать: all-in или личная миссия",
                         callback_data=f"spy:deathmenu:{event.event_id}",
                     )
                 ]
@@ -60,14 +105,14 @@ def _event_keyboard(
             [
                 [
                     InlineKeyboardButton(
-                        "Проверить ставку",
+                        RISK_PREVIEW if event.season_id == 2 else "Проверить ставку",
                         callback_data=f"spy:death:{event.event_id}",
                     )
                 ]
             ]
         )
     if event.event_type == "intercept":
-        scenario = next(
+        scenario = signal_scenario(event.config_id or "") or next(
             (
                 candidate
                 for candidate in intercept_scenarios
@@ -160,8 +205,24 @@ def _event_keyboard(
     raise ValueError(f"unsupported event type: {event.event_type}")
 
 
+def _duration(seconds: int) -> str:
+    return f"{seconds // 60} мин" if not seconds % 60 else f"{seconds} с"
+
+
+def _number(amount: int, forms: tuple[str, str, str]) -> str:
+    if 11 <= amount % 100 <= 14:
+        return forms[2]
+    return (
+        forms[0]
+        if amount % 10 == 1
+        else forms[1]
+        if 2 <= amount % 10 <= 4
+        else forms[2]
+    )
+
+
 def _html5_game_keyboard(
-    event_type: str, event_id: str | None = None
+    event_type: str, event_id: str | None = None, *, event=None, settings=None
 ) -> InlineKeyboardMarkup:
     labels = {
         "dead_drop": "📦 Вскрыть тайник",
@@ -170,6 +231,30 @@ def _html5_game_keyboard(
         "death_operation": "🕵️ All-in или личная миссия",
     }
     label = labels[event_type]
+    hint = []
+    if event and event.season_id == 2 and settings:
+        if event_type == "death_operation":
+            label = RISK_PREVIEW
+        if event_type in {"dead_drop", "intercept"}:
+            if event_type == "intercept":
+                n = settings.intercept_game_rounds
+                label = f"📡 Поймать {n} {_number(n, ('сигнал', 'сигнала', 'сигналов'))}"
+                seconds = settings.intercept_game_run_seconds
+                prize = "Предмет"
+            else:
+                n = settings.dead_drop_game_code_length
+                label = f"📦 Подобрать {n} {_number(n, ('цифру', 'цифры', 'цифр'))}"
+                seconds = settings.dead_drop_game_run_seconds
+                prize = "Случайная добыча"
+            label += f" · до {_duration(seconds)}"
+            hint = [
+                [
+                    InlineKeyboardButton(
+                        f"ⓘ {prize} · вход до {event.expires_at:%H:%M:%S} МСК",
+                        callback_data=f"spy:brief_{event_type}:{event_id}",
+                    )
+                ]
+            ]
     return InlineKeyboardMarkup(
         [
             [
@@ -178,6 +263,7 @@ def _html5_game_keyboard(
                     callback_game=CallbackGame(),
                 )
             ],
+            *hint,
             *(
                 [
                     [
@@ -335,6 +421,9 @@ def build_event_blocks(
                 f"×{death_reward_multiplier} и даст Tier 3. "
                 f"Окно: ~{lifetime_minutes} мин."
                 if is_death_operation
+                else "Одна попытка на игрока. Первый верный ответ принесёт предмет. "
+                f"До {event.expires_at:%H:%M:%S} МСК."
+                if is_intercept and event.season_id == 2
                 else "Первый ответ закроет канал. Верная расшифровка даст предмет. "
                 f"Окно: ~{lifetime_minutes} мин."
                 if is_intercept

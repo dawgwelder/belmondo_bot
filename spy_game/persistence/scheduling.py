@@ -13,6 +13,8 @@ from ..models import (
     MoleCaseTemplate,
 )
 from ..director import DirectorDecision
+from ..intercept_puzzles import new_signal_id
+from ..seasons import paused, schedule, second_channel
 from . import delivery
 from .lifecycle import LifecycleRepository
 from .base import RepositoryComponent, RepositoryContext, _iso, _datetime
@@ -24,6 +26,20 @@ class SchedulingRepository(RepositoryComponent):
     ) -> None:
         super().__init__(context)
         self.lifecycle = lifecycle
+
+    @staticmethod
+    def _death_on_cooldown(connection, chat_id, now):
+        return (
+            connection.execute(
+                """SELECT 1 FROM game_events
+               WHERE chat_id=? AND event_type='death_operation'
+                 AND message_id IS NOT NULL AND published_at > ?
+                 AND json_extract(payload_json, '$.manual')=0
+               LIMIT 1""",
+                (chat_id, _iso(now - timedelta(hours=24))),
+            ).fetchone()
+            is not None
+        )
 
     def set_activity_profile(
         self,
@@ -73,7 +89,7 @@ class SchedulingRepository(RepositoryComponent):
         self.lifecycle.expire_due(connection, now_value)
 
         due: list[DirectorState] = []
-        if allowed_chat_ids:
+        if allowed_chat_ids and not paused(connection, now):
             placeholders = ",".join("?" for _ in allowed_chat_ids)
             due_rows = connection.execute(
                 f"""
@@ -97,7 +113,11 @@ class SchedulingRepository(RepositoryComponent):
                     *sorted(allowed_chat_ids),
                 ),
             ).fetchall()
+            s2 = bool(due_rows) and second_channel(connection, now)
             for row in due_rows:
+                skip_death = s2 and self._death_on_cooldown(
+                    connection, row["chat_id"], now
+                )
                 recent = connection.execute(
                     """
                     SELECT event_type FROM game_events
@@ -124,6 +144,7 @@ class SchedulingRepository(RepositoryComponent):
                         allowed_events=tuple(
                             item.event_type
                             for item in self.settings.event_weights
+                            if not (skip_death and item.event_type == "death_operation")
                             if item.event_type != "find_mole"
                             or (
                                 row["story_arc"] == "mole_hunt"
@@ -314,6 +335,13 @@ class SchedulingRepository(RepositoryComponent):
         trigger_reason: str = "manual",
         mole_case: MoleCaseTemplate | None = None,
     ) -> SpawnEvent | None:
+        if paused(connection, now):
+            return None
+        s2 = second_channel(connection, now)
+        if s2 and event_type == "death_operation" and not manual:
+            # The director may have been awaiting a response since prepare_tick.
+            if self._death_on_cooldown(connection, chat_id, now):
+                return None
         chat = connection.execute(
             "SELECT enabled FROM chat_state WHERE chat_id = ?",
             (chat_id,),
@@ -357,12 +385,13 @@ class SchedulingRepository(RepositoryComponent):
                 "manual": manual,
             }
         elif event_type == "intercept":
-            scenario = self.settings.intercept_scenarios[
-                self.rng.randint(0, len(self.settings.intercept_scenarios) - 1)
-            ]
             payload_data = {
                 "action": "answer",
-                "config_id": scenario.id,
+                "config_id": new_signal_id(self.rng)
+                if s2
+                else self.settings.intercept_scenarios[
+                    self.rng.randint(0, len(self.settings.intercept_scenarios) - 1)
+                ].id,
                 "manual": manual,
             }
         elif event_type == "find_mole":
@@ -408,6 +437,10 @@ class SchedulingRepository(RepositoryComponent):
             }
         else:
             raise ValueError(f"unsupported event type: {event_type}")
+        # Do not advertise a new ranked operation whose original entry
+        # window would extend past the final deadline. Started runs can finish.
+        if s2 and _iso(now) < schedule(connection)["end_at"] < _iso(expires_at):
+            return None
         payload_data["tone"] = decision.tone if decision else "bureaucratic"
         payload_data["story_hook"] = decision.story_hook if decision else None
         payload_data["intensity"] = decision.intensity if decision else 1
@@ -492,6 +525,7 @@ class SchedulingRepository(RepositoryComponent):
             story_hook=payload_data["story_hook"],
             lore_context=lore_context,
             trigger_reason=trigger_reason,
+            season_id=2 if s2 else None,
         )
         delivery.enqueue(connection, event, now)
         return event

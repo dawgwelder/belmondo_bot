@@ -14,7 +14,7 @@ from .callback_economy import (
     handle_prestige,
     handle_unequip,
 )
-from .callback_investigation import handle_intercept, handle_mole, handle_search
+from .callback_investigation import handle_brief, handle_intercept, handle_mole, handle_search
 from .callback_menu import handle_menu
 from .callback_operations import handle_cooperate, handle_death
 from .chase import handle_chase
@@ -23,6 +23,7 @@ from .constants import SPY_CALLBACK_PATTERN
 from .context import _service
 from .missions import _death_mission_callback
 from .achievements import handle_archive
+from .season import handle_private, handle_season
 
 
 def _is_group(chat) -> bool:
@@ -61,6 +62,8 @@ async def spy_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 EXACT_ACTIONS = {
+    "s2": handle_season,
+    "sc": handle_private,
     "ach": handle_archive,
     "title": handle_archive,
     "deathmenu": _death_mission_callback,
@@ -72,6 +75,9 @@ EXACT_ACTIONS = {
     "unequip": handle_unequip,
     "search": handle_search,
     "cooperate": handle_cooperate,
+    "pairexit": handle_cooperate,
+    "brief_dead_drop": handle_brief,
+    "brief_intercept": handle_brief,
     "chase": handle_chase,
     "death": handle_death,
     "deathconfirm": handle_death,

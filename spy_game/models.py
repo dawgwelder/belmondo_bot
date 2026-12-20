@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 
 
@@ -59,6 +59,7 @@ class DeathOperationStatus(str, Enum):
 class InterceptStatus(str, Enum):
     CORRECT = "correct"
     INCORRECT = "incorrect"
+    ALREADY_PLAYED = "already_played"
     ALREADY_RESOLVED = "already_resolved"
     EXPIRED = "expired"
     NOT_FOUND = "not_found"
@@ -119,6 +120,11 @@ class DuelWagerStatus(str, Enum):
 class CooperativeStatus(str, Enum):
     CONTRIBUTED = "contributed"
     COMPLETED = "completed"
+    EXIT_UNAVAILABLE = "exit_unavailable"
+    EXIT_EARLY = "exit_early"
+    EXIT_VOTED = "exit_voted"
+    ALREADY_VOTED = "already_voted"
+    PAIR_EXIT = "pair_exit"
     ALREADY_CONTRIBUTED = "already_contributed"
     ALREADY_RESOLVED = "already_resolved"
     EXPIRED = "expired"
@@ -302,6 +308,7 @@ class SpawnEvent:
     trigger_reason: str = "manual"
     mole_case: MoleCaseTemplate | None = None
     recent_narratives: tuple[str, ...] = ()
+    season_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -386,6 +393,7 @@ class InterceptResult:
     event_id: str
     reward: DropReward | None = None
     winner_user_id: int | None = None
+    channel_open: bool = False
 
 
 @dataclass(frozen=True)
@@ -489,6 +497,15 @@ class CooperativeResult:
     participant_user_ids: tuple[int, ...] = ()
     reward: Reward | None = None
     radio_bonus_user_ids: tuple[int, ...] = ()
+    expires_at: datetime | None = None
+    exit_votes: int = 0
+    ranked: bool = False
+
+    @property
+    def exit_opens_at(self) -> datetime | None:
+        if self.expires_at and self.required_contributions == 3:
+            return self.expires_at - timedelta(seconds=45)
+        return None
 
 
 @dataclass(frozen=True)
@@ -626,6 +643,7 @@ class ChatStatus:
     story_arc: str | None = None
     story_stage: int = 0
     story_summary: str | None = None
+    active_event_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -638,6 +656,7 @@ class DashboardSnapshot:
     chat_status: ChatStatus | None
     slots: dict
     reserved_agents: list[dict]
+    season: dict | None = None
 
 
 @dataclass(frozen=True)

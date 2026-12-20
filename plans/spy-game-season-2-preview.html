@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+  <title>Spy Clicker · Сезон 2 · Второй канал</title>
+  <style>
+    :root {
+      --paper: #f7f1dc;
+      --gold: #f0cc85;
+      --jade: #9ee1bb;
+      --muted: #abc2b9;
+      --line: #ffffff20;
+      --panel: #102c26;
+      --ink: #071915;
+      --serif: Georgia, "Times New Roman", serif;
+      font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--ink);
+      color: var(--paper);
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(ellipse at 9% 14%, #2f72533d, transparent 47%),
+        radial-gradient(ellipse at 95% 85%, #1c525448, transparent 48%),
+        repeating-linear-gradient(130deg, #fff1d004 0 1px, transparent 1px 5px);
+    }
+    h1, h2, h3, p { margin: 0 }
+    h1, h2, h3 { font: 400 2rem/1.08 var(--serif); letter-spacing: -.025em }
+    h1 { font-size: clamp(2rem, 3.8vw, 2.85rem) }
+    h3 { font-size: 1.65rem }
+    .wrap { max-width: 1032px; padding: 30px 24px 48px; margin: auto }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+    .brand { display: flex; align-items: center; gap: 18px }
+    .mark { width: 56px; flex: none; color: var(--gold) }
+    .eyebrow {
+      color: var(--gold);
+      text-transform: uppercase;
+      font: 650 .71rem/1.4 ui-monospace, Menlo, Consolas, monospace;
+      letter-spacing: .13em;
+    }
+    .mast { flex-wrap: wrap; margin-bottom: 24px }
+    .mast .eyebrow { margin-bottom: 5px }
+    .demo { color: var(--muted); font-size: .86rem; text-align: right }
+    button, input { font: inherit; cursor: pointer }
+    button {
+      color: var(--paper); border: none; background: none;
+      min-height: 42px; padding: 8px 12px; border-radius: 10px;
+      font-weight: 600; transition: background-color .15s, color .15s;
+    }
+    button:hover:enabled { background-color: #ffffff0f }
+    button:focus-visible, input:focus-visible + span { outline: 3px solid #8cccf7; outline-offset: 3px }
+    button:disabled { cursor: default; opacity: .48 }
+    #reset { font-size: .86rem; border: 1px solid var(--line); margin-top: 6px }
+    .columns { display: grid; grid-template-columns: 1.08fr 1fr; gap: 24px; align-items: start }
+    .columns > * { min-width: 0 }
+    .panel {
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      background: linear-gradient(130deg, #194035, var(--panel) 64%);
+      box-shadow: 0 18px 48px #020e0c3d;
+    }
+    .app, .ledger { padding: 22px }
+    .app-top { margin-bottom: 18px; font-size: .9rem }
+    .identity { color: var(--jade); font-weight: 600 }
+    nav, .switch { display: flex; gap: 3px; border-radius: 13px; padding: 4px; background: #04171280 }
+    nav button, .switch button { flex: 1; padding-inline: 3px; color: var(--muted) }
+    nav button[aria-pressed=true], .switch button[aria-pressed=true] {
+      color: var(--paper); background: #31574b; box-shadow: 0 1px 5px #0002;
+    }
+    .switch { margin: 18px 0 14px; font-size: .9rem }
+    .switch button[aria-pressed=true] { color: var(--gold) }
+    .sub { font-size: .9rem; color: var(--muted) }
+    .summary, .rank-heading { margin-top: 23px }
+    .number { font: 400 2.5rem/1.1 var(--serif); font-variant-numeric: lining-nums tabular-nums }
+    .number small { font-size: 1.2rem; color: var(--muted) }
+    .standing { text-align: right }
+    .meter { height: 6px; background: #071e18; border-radius: 4px; margin: 14px 0 8px; overflow: hidden }
+    #bar { height: 100%; background: linear-gradient(90deg, #70cfaa, var(--gold)); transition: width .4s }
+    .case-file { margin-top: 24px }
+    .case-file h2 { margin: 4px 0 14px }
+    .case-file .row { color: var(--jade); font-size: .84rem }
+    .map { display: block; width: 100%; border: 1px solid #e8ce8a4d; border-radius: 13px; margin-bottom: 15px }
+    .pin { fill: none; stroke: transparent; stroke-width: 2; stroke-dasharray: 4 3 }
+    .pin.on { stroke: var(--paper) }
+    .pin.solved { stroke: var(--jade); stroke-dasharray: none; stroke-width: 3 }
+    .primary { width: 100%; margin-top: 15px; background: var(--gold); color: var(--ink); min-height: 47px }
+    .primary:hover:enabled { background-color: #ffdfa3 }
+    .clue { display: flex; flex-direction: column; padding: 0 0 0 13px; margin: 12px 0; border-left: 2px solid var(--gold); gap: 3px }
+    .clue.network { border-color: #85c7ff }
+    .network .eyebrow { color: #a7d6ff }
+    fieldset { margin: 18px 0 0; border: 0; padding: 0; min-width: 0 }
+    legend { margin-bottom: 9px; font-weight: 650; padding: 0 }
+    .options { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px }
+    label { position: relative; cursor: pointer }
+    label input { position: absolute; width: 1px; height: 1px; opacity: 0 }
+    label > span {
+      display: block; border-radius: 12px; padding: 10px 4px; text-align: center;
+      border: 1px solid var(--line); background: #061f1a82;
+    }
+    label:hover > span { border-color: #f0cc8560 }
+    label input:checked + span { border-color: var(--gold); background: #c2994a21; box-shadow: inset 0 0 0 1px var(--gold) }
+    label small { display: block; color: var(--muted) }
+    label small:last-child::before { content: "● "; color: #85c7ff }
+    label .amber::before { color: #ffc059 !important }
+    .hint { margin-top: 10px; text-align: center; font-size: .83rem }
+    .outcome { color: var(--jade); margin-bottom: 9px }
+    .outcome.missed { color: var(--gold) }
+    #explanation { margin-top: 10px }
+    #ranking h2 { margin-top: 6px }
+    table { border-collapse: collapse; width: 100%; font-size: .93rem; font-variant-numeric: tabular-nums }
+    th, td { padding: 14px 6px; text-align: right; border-bottom: 1px solid var(--line) }
+    th { font-size: .77rem; color: var(--muted); font-weight: 500 }
+    td:first-child, th:first-child { text-align: center; width: 32px }
+    td:nth-child(2), th:nth-child(2) { text-align: left }
+    tbody tr:first-child td:first-child { color: var(--gold) }
+    tbody tr.mine { background: #82e1be18; color: var(--jade); font-weight: 600 }
+    .mine td:nth-child(2)::after { content: " · вы"; font-size: .83rem }
+    #basis { margin-top: 16px }
+    .telegram { background: #142630; border-color: #c1e2fa26; overflow: hidden }
+    .telegram header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; background: #1c3341 }
+    .plane { width: 36px }
+    .telegram .sub { color: #b0c9d8; font-size: .81rem }
+    .chat {
+      background-image: linear-gradient(115deg,#11365340,#05201e4d),
+        radial-gradient(ellipse at 94% 22%, #2e5e7050, transparent 70%),
+        radial-gradient(#8acfe31c 1px, transparent 1px);
+      background-size: auto, auto, 16px 16px;
+      padding: 18px 21px 20px;
+    }
+    .bubble { padding: 12px 16px 10px; border-radius: 17px 17px 17px 4px; background: #243f51; color: #eef6ff }
+    .bot { font-weight: 650; color: #8dd6ff; font-size: .9rem }
+    .bubble p { margin-top: 5px }
+    .bubble footer { font-size: .79rem; color: #bcd1dd; margin-top: 6px }
+    .inline { margin-top: 4px; width: 100%; background: #365b73; color: #f4faff; font-size: .93rem }
+    .inline:hover:enabled { background-color: #477899 }
+    .ledger { margin-top: 18px; background: #102720 }
+    .ledger h3 { margin-top: 4px }
+    .tally { color: var(--gold); font: 400 1.5rem var(--serif); white-space: nowrap }
+    .ledger table { margin: 6px 0 12px }
+    .ledger td, .ledger th { padding-block: 8px }
+    .ledger tr > :first-child { text-align: left; width: auto; padding-left: 0 }
+    .ledger tr > :nth-child(2) { text-align: right; color: var(--muted) }
+    .ledger tr > :last-child { padding-right: 0 }
+    .ledger tbody td:first-child { color: var(--paper) !important }
+    .ledger tbody td:last-child { color: var(--jade); font-weight: 600 }
+    .ledger p + p { margin-top: 8px }
+    @media (max-width: 810px) {
+      .columns { grid-template-columns: minmax(0,1fr); gap: 18px }
+      .wrap { max-width: 564px; padding: 18px 12px 30px }
+      .mast { margin-bottom: 14px }
+      .brand { gap: 10px }
+      .mark { width: 38px }
+      .demo { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 6px; text-align: left }
+      #reset { margin: 0; flex: none }
+      .app { scroll-margin-top: 10px }
+    }
+    @media (max-width: 460px) {
+      .app, .ledger, .chat { padding: 14px }
+      .app-top { margin-bottom: 11px }
+      .summary, .case-file, .rank-heading { margin-top: 16px }
+      .number { font-size: 2.1rem }
+      .options { gap: 5px }
+      .options b { font-size: .88rem }
+      .eyebrow { letter-spacing: .08em }
+      th, td { padding-inline: 3px }
+      #ranking table { font-size: .83rem }
+      #ranking th { font-size: .71rem }
+      .mine td:nth-child(2)::after { display: block; content: "вы"; font-size: .73rem }
+      h1 { font-size: clamp(1.38rem, 6vw, 1.82rem) }
+      .demo, #reset { font-size: .77rem }
+      .ledger .row { gap: 6px }
+      .ledger h3 { font-size: 1.4rem }
+      .tally { font-size: 1.25rem }
+    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="mast row">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 60 60" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="30" cy="30" r="28" stroke-width="1" opacity=".6"/>
+          <path d="M22 18a11 11 0 0 0 0 16m16 0a11 11 0 0 0 0-16M17 13a18 18 0 0 0 0 26m26 0a18 18 0 0 0 0-26M21 49l9-23 9 23m-14-9h10"/>
+          <circle cx="30" cy="26" r="3" fill="currentColor"/>
+        </svg>
+        <div><p class="eyebrow">Spy Clicker</p><h1>Сезон 2 · Второй канал</h1></div>
+      </div>
+      <div class="demo"><p>Демо · данные вымышлены</p><button id="reset" type="button">↺ Сбросить демо</button></div>
+    </header>
+    <main class="columns">
+      <section id="app" class="app panel" aria-label="Пример Mini App">
+        <header class="row app-top"><span class="eyebrow">Mini App</span><span class="identity">@mayak</span></header>
+        <nav aria-label="Оперативный центр">
+          <button data-screen="hq" aria-pressed="true">Штаб</button>
+          <button data-screen="case" aria-pressed="false">Дело</button>
+          <button data-screen="rating" aria-pressed="false">Рейтинг</button>
+        </nav>
+        <div id="summary" class="summary" aria-live="polite">
+          <div class="row">
+            <div>
+              <p class="sub">Неделя 1 из 6</p>
+              <p class="number"><span id="points"></span> <small>/ 32 очка</small></p>
+            </div>
+            <div class="standing"><p class="sub">Место в сезоне</p><p class="number" id="place"></p></div>
+          </div>
+          <div class="meter" aria-hidden="true"><div id="bar"></div></div>
+          <p class="sub">В зачёт идут пять лучших недель. За сезон можно набрать до 160 очков.</p>
+        </div>
+        <article class="case-file" id="file">
+          <div class="row"><span class="eyebrow">Дело недели № 1</span><span id="case-status"></span></div>
+          <h2>Ночной поезд</h2>
+          <svg class="map" viewBox="0 0 480 164" role="img" aria-labelledby="map-title map-desc" xmlns="http://www.w3.org/2000/svg">
+            <title id="map-title">Схема ночной линии</title>
+            <desc id="map-desc">На западном берегу Музей с янтарным передатчиком и Вокзал с синим. На восточном берегу Порт с синим передатчиком.</desc>
+            <defs>
+              <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#88ac94" stroke-opacity=".13"/></pattern>
+              <pattern id="blocks" width="100" height="68" patternTransform="rotate(-24)" patternUnits="userSpaceOnUse">
+                <path d="M4 3h49v22H4zM59 3h37v22H59zM4 31h30v33H4zM40 31h56v33H40z" fill="#204339" stroke="#305747" stroke-width=".8"/>
+              </pattern>
+              <path id="river" d="M309 -25Q330 15 283 47T285 116Q325 145 294 194"/>
+              <path id="rails" d="M-25 128L61 59Q76 45 93 58L154 106Q167 117 189 112L370 76Q389 72 403 83L505 152"/>
+            </defs>
+            <rect width="480" height="164" fill="#112e28"/>
+            <rect width="480" height="164" fill="url(#blocks)"/>
+            <g fill="none">
+              <path d="M-12 44Q57 81 110 75T206 -4M31 170Q67 120 140 118T247 67M199 170L145 47 223 18M339 180L380 -4M419 -10L471 71 405 146M365 52L480 106" stroke="#759973" opacity=".42" stroke-width="2"/>
+              <use href="#river" stroke="#78aca0" stroke-width="45" opacity=".65"/>
+              <use href="#river" stroke="#0c2930" stroke-width="42"/>
+              <use href="#river" stroke="#5d9db3" stroke-width="1" stroke-dasharray="6 5" opacity=".6"/>
+              <path d="M324 52h31m-34 7h30m-21-20h35M316 65h21" stroke="#7ea899" stroke-width="3" opacity=".7"/>
+              <rect width="480" height="164" fill="url(#grid)"/>
+              <use href="#rails" stroke="#0a211d" stroke-width="10"/>
+              <use href="#rails" stroke="#e1c88a" stroke-width="5"/>
+              <use href="#rails" stroke="#493f2a" stroke-width="3" stroke-dasharray="2 6"/>
+            </g>
+            <g fill="#e1e9ce" font-family="monospace" font-size="13" letter-spacing="3">
+              <text x="15" y="23">ЗАПАД</text><text x="340" y="23">ВОСТОК</text>
+            </g>
+            <g stroke="#0b2822" stroke-width="5" paint-order="stroke fill" fill="#fff5d8" font-family="Georgia, serif" font-size="22">
+              <text x="94" y="44">Музей</text><text x="166" y="148">Вокзал</text><text x="369" y="59">Порт</text>
+            </g>
+            <g stroke="#0a201c" stroke-width="4">
+              <circle cx="77" cy="53" r="10" fill="#ffbe58"/>
+              <circle cx="174" cy="114" r="10" fill="#80c6ff"/>
+              <circle cx="377" cy="75" r="10" fill="#80c6ff"/>
+            </g>
+            <circle class="pin" id="museum" cx="77" cy="53" r="16"/>
+            <circle class="pin" id="station" cx="174" cy="114" r="16"/>
+            <circle class="pin" id="port" cx="377" cy="75" r="16"/>
+            <path d="M446 15h18m-9-9v18M15 144h35m-35-5v10m35-10v10" stroke="#f0cc85" stroke-width="1.5"/>
+          </svg>
+          <div id="teaser">
+            <p id="brief"></p>
+            <button class="primary" data-screen="case" id="investigate"></button>
+          </div>
+          <form id="investigation" hidden>
+            <p class="clue"><span class="eyebrow">Ваша улика</span>Курьер не пересекал реку. Он остался на западном берегу.</p>
+            <p class="clue network"><span class="eyebrow">Улика от сети</span>Передатчик мигал синим.</p>
+            <fieldset>
+              <legend>На какой станции ждёт курьер?</legend>
+              <div class="options">
+                <label><input type="radio" name="choice" value="port" required><span><b>Порт</b><small>восток</small><small>синий</small></span></label>
+                <label><input type="radio" name="choice" value="museum"><span><b>Музей</b><small>запад</small><small class="amber">янтарный</small></span></label>
+                <label><input type="radio" name="choice" value="station"><span><b>Вокзал</b><small>запад</small><small>синий</small></span></label>
+              </div>
+            </fieldset>
+            <button class="primary" type="submit" id="confirm" disabled>Подтвердить ответ</button>
+            <p class="hint sub">Одна попытка. После подтверждения ответ изменить нельзя.</p>
+          </form>
+          <div id="resolution" role="status" hidden>
+            <h3 class="outcome" id="verdict"></h3>
+            <p id="chosen"></p>
+            <p id="explanation">Курьер остался на западе, а «Порт» на восточном берегу. Из двух западных станций синим мигает только «Вокзал». У «Музея» сигнал янтарный.</p>
+            <button class="primary" data-screen="rating" id="to-rating"></button>
+          </div>
+        </article>
+        <section id="ranking" class="rank-heading" hidden>
+          <p class="eyebrow">Общий зачёт всех чатов</p>
+          <h2>Рейтинг</h2>
+          <div class="switch" role="group" aria-label="Таблицы рейтинга">
+            <button data-table="current">Сезон 2</button>
+            <button data-table="archive">Архив S1</button>
+            <button data-table="career">Карьера</button>
+          </div>
+          <table id="board" aria-describedby="basis"></table>
+          <p class="sub" id="basis"></p>
+        </section>
+      </section>
+      <aside>
+        <section class="telegram panel" aria-label="Образец сообщения в Telegram">
+          <header>
+            <svg class="plane" viewBox="0 0 40 40" aria-hidden="true">
+              <circle cx="20" cy="20" r="20" fill="#329dd8"/>
+              <path d="M8 19L30 10Q32 9 31.5 12L28 29Q27.5 31 25.5 30L18 24Q17 23 18.5 21.5L26 14.8 15 21.5Q14 22.2 12.5 21.8L8 20.5Q6 20 8 19" fill="white"/>
+            </svg>
+            <div><b>Сеть резидентов</b><p class="sub">Группа в Telegram</p></div>
+          </header>
+          <div class="chat">
+            <article class="bubble">
+              <div class="bot">Центр · бот</div>
+              <p><b>📡 Ночной поезд · дело № 1</b></p>
+              <p>Курьер сошёл с поезда и вышел на связь. В городе три станции. Где его встретить?</p>
+              <p>Сеть передала вторую улику. Каждый отвечает сам. Верный ответ принесёт 5 очков.</p>
+              <footer class="row"><span>Второй канал · неделя 1</span><time>21:04</time></footer>
+            </article>
+            <button class="inline" data-screen="case" id="from-chat">Открыть дело ↗</button>
+          </div>
+        </section>
+        <section class="ledger panel" aria-label="Личный зачёт за неделю">
+          <div class="row">
+            <div><p class="eyebrow">Личный зачёт · @mayak</p><h3>Первая неделя</h3></div>
+            <span class="tally" id="total"></span>
+          </div>
+          <table>
+            <thead><tr><th>Источник</th><th>За раз</th><th>Зачтено</th><th>Очки</th></tr></thead>
+            <tbody id="weekly"></tbody>
+          </table>
+          <p class="sub">В «Разведке» общий лимит на «Крота», «Тайник» и «Перехват».</p>
+          <p class="sub">Дело недели даёт 5 очков за верный ответ. За ошибку — 0. Очки за другие операции сохраняются.</p>
+        </section>
+      </aside>
+    </main>
+  </div>
+  <script>
+    "use strict";
+    const byId = id => document.getElementById(id);
+    const form = byId("investigation");
+    const stations = {port: "Порт", museum: "Музей", station: "Вокзал"};
+    const network = {
+      archive: [["radar",2,2,4,21],["atlas",1,5,5,16],["volna",1,3,3,17],["sever",1,3,2,30],["mayak",0,4,2,13]],
+      career: [["radar",2,2,4,26],["atlas",1,5,6,20],["sever",1,3,4,33],["volna",1,3,3,21],["mayak",1,1,2,11]]
+    };
+    let screen = "hq";
+    let table = "current";
+    let answer = null;
+    const correct = () => answer === "station";
+    const weekly = () => [
+      ["Набор", 1, 3, 4], ["Группа", 2, 2, 4], ["Погоня", 2, 1, 3],
+      ["Разведка", 3, 1, 3], ["Дело недели", 5, Number(correct()), 1]
+    ];
+    function fillRows(target, rows, header = false) {
+      target.replaceChildren();
+      for (const fields of rows) {
+        const row = document.createElement("tr");
+        if (fields[1] === "@mayak") row.className = "mine";
+        for (const value of fields) {
+          const cell = document.createElement(header ? "th" : "td");
+          cell.textContent = value;
+          row.append(cell);
+        }
+        target.append(row);
+      }
+    }
+    function renderRatings(season) {
+      const current = table === "current";
+      const headers = current
+        ? ["№", "Агент", "Очки"]
+        : ["№", "Агент", "Служба", "Реп.", "T3+", "Всего"];
+      const rows = current ? season : network[table];
+      const head = document.createElement("thead");
+      const body = document.createElement("tbody");
+      fillRows(head, [headers], true);
+      fillRows(body, rows.map(([name, ...numbers], index) => [index + 1, "@" + name, ...numbers]));
+      byId("board").replaceChildren(head, body);
+      byId("basis").textContent = current
+        ? "Идёт первая неделя. Сумма за сезон совпадает с очками недели. В конце сезона зачтём пять лучших недель из шести."
+        : (table === "archive" ? "Итоги первого сезона зафиксированы." : "Текущий состав сети меняется с каждой операцией.")
+          + " Сначала сравниваем уровень службы, затем репутацию, число агентов T3+ и общий состав.";
+      document.querySelectorAll("[data-table]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.table === table)));
+    }
+    function render() {
+      const entries = weekly();
+      const points = entries.reduce((sum, [,value,count]) => sum + value * count, 0);
+      const season = [["radar",19],["volna",15],["atlas",13],["mayak",points],["sever",8]]
+        .sort((a,b) => b[1] - a[1]);
+      const place = season.findIndex(([name]) => name === "mayak") + 1;
+      byId("points").textContent = points;
+      byId("place").textContent = "№ " + place;
+      byId("bar").style.width = (100 * points / 32) + "%";
+      byId("total").textContent = points + " / 32";
+      fillRows(byId("weekly"), entries.map(([name,value,count,cap]) =>
+        [name, "+" + value, name === "Дело недели" && answer && !correct() ? "Ошибка" : count + " / " + cap, value * count]));
+      renderRatings(season);
+      document.querySelectorAll("nav button").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.screen === screen)));
+      byId("summary").hidden = screen !== "hq";
+      byId("file").hidden = screen === "rating";
+      byId("ranking").hidden = screen !== "rating";
+      byId("teaser").hidden = screen !== "hq";
+      form.hidden = screen !== "case" || Boolean(answer);
+      byId("resolution").hidden = screen !== "case" || !answer;
+      byId("case-status").textContent = answer ? "Дело закрыто" : "2 из 2 улик";
+      byId("investigate").textContent = answer ? "Открыть разбор" : "Изучить дело · +5 очков";
+      byId("brief").textContent = !answer ? "Сеть передала вторую улику. Найдите станцию, на которой вас ждёт курьер."
+        : correct() ? "Вы нашли курьера и получили 5 очков." : "Встреча сорвалась. За это дело вы получили 0 очков.";
+      byId("verdict").classList.toggle("missed", !correct());
+      byId("verdict").textContent = correct() ? "Курьер найден · +5 очков" : "Встреча сорвалась · 0 очков";
+      byId("chosen").textContent = answer ? "Вы выбрали «" + stations[answer] + "». За неделю у вас " + points + " из 32 очков." : "";
+      byId("to-rating").textContent = "К рейтингу · место № " + place;
+      const choice = form.elements.choice.value;
+      byId("confirm").disabled = !choice || Boolean(answer);
+      byId("confirm").textContent = choice ? "Подтвердить · «" + stations[choice] + "»" : "Подтвердить ответ";
+      for (const id of Object.keys(stations)) {
+        byId(id).classList.toggle("on", id === choice);
+        byId(id).classList.toggle("solved", Boolean(answer) && id === "station");
+      }
+    }
+    function go(next) {
+      screen = next;
+      if (next === "rating") table = "current";
+      render();
+      if (byId("app").getBoundingClientRect().top < 0) byId("app").scrollIntoView({block: "start"});
+    }
+    document.querySelectorAll("[data-screen]").forEach(button => button.addEventListener("click", () => go(button.dataset.screen)));
+    document.querySelectorAll("[data-table]").forEach(button => button.addEventListener("click", () => {
+      table = button.dataset.table;
+      render();
+    }));
+    form.addEventListener("change", render);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const choice = form.elements.choice.value;
+      if (answer || !Object.hasOwn(stations, choice)) return;
+      answer = choice;
+      go("case");
+    });
+    byId("reset").addEventListener("click", () => {
+      answer = null;
+      form.reset();
+      go("hq");
+    });
+    render();
+  </script>
+</body>
+</html>
