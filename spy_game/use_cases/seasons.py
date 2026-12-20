@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 
 from time_utils import moscow_iso, moscow_now
-from .. import season_cases, seasons
+from .. import season_announcement, season_cases, seasons
 from .base import UseCases
 
 
@@ -93,7 +93,7 @@ class SeasonUseCases(UseCases):
         return await self.database.transaction(apply, immediate=True)
 
     async def announcements(self, *, now=None):
-        """One persistent public card per chat/week. Week 7 is the epilogue."""
+        """One launch note per chat, then a card each week. Week 7 is the epilogue."""
 
         def read(c):
             current = now or moscow_now()
@@ -115,18 +115,18 @@ class SeasonUseCases(UseCases):
                     continue
                 if week == 7:
                     data = dict(week=7, epilogue=season_cases.epilogue(c, chat))
-                else:
-                    data = season_cases.public_case(c, chat, week, current, start)
-                    data["deadline"] = start + seasons.WEEK
-                if week in (1, 7):
                     data["podium"] = [
                         tuple(r)
                         for r in c.execute(
                             """SELECT rank,public_name FROM season_standings
-                           WHERE season_id=? AND rank<=3 ORDER BY rank,user_id""",
-                            (1 if week == 1 else 2,),
+                           WHERE season_id=2 AND rank<=3 ORDER BY rank,user_id"""
                         )
                     ]
+                else:
+                    data = season_cases.public_case(c, chat, week, current, start)
+                    data["deadline"] = start + seasons.WEEK
+                    if week == 1 and not (prev and (prev["announcement_id"] or prev["message_id"])):
+                        data["announcement"] = season_announcement.announcement(c, row)
                 result.append((chat, data, dict(prev) if prev else None))
             return result
 
@@ -162,12 +162,13 @@ class SeasonUseCases(UseCases):
                     """UPDATE season_posts
                 SET next_attempt_at=?,sending=(message_id IS NULL)
                 WHERE chat_id=? AND week=? AND sending=0 AND next_attempt_at<=?
-                  AND message_id IS ? AND published_text IS ?""",
+                  AND announcement_id IS ? AND message_id IS ? AND published_text IS ?""",
                     (
                         lease,
                         chat,
                         week,
                         moscow_iso(current),
+                        prev["announcement_id"],
                         prev["message_id"],
                         prev["published_text"],
                     ),
@@ -176,6 +177,26 @@ class SeasonUseCases(UseCases):
             )
 
         return await self.database.transaction(claim, immediate=True)
+
+    async def save_announcement(self, chat, message):
+        """Commit the receipt before claiming the card. A restart can resume between sends."""
+
+        def save(c):
+            changed = c.execute(
+                """UPDATE season_posts SET announcement_id=?,sending=0,next_attempt_at=?
+                   WHERE chat_id=? AND week=1 AND sending=1
+                     AND announcement_id IS NULL AND message_id IS NULL""",
+                (message, moscow_iso(moscow_now()), chat),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("Не удалось подтвердить публикацию патчноута")
+            return dict(
+                c.execute(
+                    "SELECT * FROM season_posts WHERE chat_id=? AND week=1", (chat,)
+                ).fetchone()
+            )
+
+        return await self.database.transaction(save, immediate=True)
 
     async def post_rejected(self, chat, week):
         await self.database.transaction(

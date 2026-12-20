@@ -82,7 +82,7 @@ def public_card(context, data):
         )
         rows.extend(_personal_links(context, week))
     if podium := data.get("podium"):
-        lines.append("\n🏆 Итоги S1" if week == 1 else "\n🏆 Итоги S2")
+        lines.append("\n🏆 Итоги S2")
         lines.extend(f"{place}. {name}" for place, name in podium[:12])
         if len(podium) > 12:
             lines.append("Все призёры — в рейтинге.")
@@ -114,6 +114,13 @@ async def publish_week(context):
             continue
         message = prev and prev["message_id"]
         try:
+            if note := data.get("announcement"):
+                sent = await context.bot.send_message(
+                    chat_id=chat, text=note, disable_notification=True
+                )
+                prev = await service.save_announcement(chat, sent.message_id)
+                if not await service.claim_post(chat, week, prev):
+                    continue
             try:
                 message = await _publish(context.bot, chat, message, text, keyboard)
             except BadRequest:

@@ -37,6 +37,10 @@ async def spy_game_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
     except Exception:
         logger.exception("spy_game: scheduler tick failed")
         return
+    try:
+        await publish_week(context)
+    except Exception:
+        logger.exception("spy_game: weekly publication failed")
     for event in result.spawned:
         try:
             await publish_and_attach(context, service, event)
@@ -52,10 +56,6 @@ async def spy_game_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
                 await _close_event(context, service, expired)
         except Exception:
             logger.exception("spy_game: closure failed event_id=%s", expired.event_id)
-    try:
-        await publish_week(context)
-    except Exception:
-        logger.exception("spy_game: weekly publication failed")
 
 
 async def _close_event(context, service, expired):

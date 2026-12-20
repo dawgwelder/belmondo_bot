@@ -9,7 +9,7 @@ from pathlib import Path
 
 from time_utils import MOSCOW, moscow_iso, moscow_now
 
-from . import auto_transition, season_observation, seasons
+from . import auto_transition, season_announcement, season_observation, seasons
 from .auto_transition import backup as _backup, open_db as _open
 
 
@@ -54,30 +54,6 @@ def _arguments(argv):
     return parser.parse_args(argv)
 
 
-def _podium(conn, season, *, announcement=False):
-    if not season or not season["frozen_at"]:
-        raise ValueError("Итоги S1 ещё не зафиксированы")
-    medals = ("🥇", "🥈", "🥉")
-    winners = {
-        medals[rank - 1]: name
-        for rank, name in conn.execute(
-            "SELECT rank, public_name FROM season_standings WHERE season_id=1 AND rank<=3 ORDER BY rank"
-        )
-    }
-    if announcement:
-        note = Path(__file__).resolve().parents[1] / "docs" / "spy-game-season-2-chat.txt"
-        lines = []
-        for line in note.read_text(encoding="utf-8").splitlines():
-            if line[:1] in medals:
-                if line[:1] not in winners:
-                    continue
-                line = f"{line[0]} {winners[line[0]]} · {line[2:]}"
-            lines.append(line)
-        return "\n".join(lines)
-    names = "\n".join(f"{medal} {name}" for medal, name in winners.items())
-    return "🏆 Spy Clicker · Итоги первого сезона\n" + (names or "Участников не было.")
-
-
 def _status(conn, season):
     phase = "S1"
     if season:
@@ -119,8 +95,11 @@ def _run(conn, args):
         return _status(conn, season)
     if args.command == "status":
         pending = "".join(
-            f"\nПроверьте отправку · чат {chat} · неделя {week}"
-            for chat, week in conn.execute("SELECT chat_id,week FROM season_posts WHERE sending=1")
+            f"\nПроверьте отправку · чат {chat} · неделя {week} · {kind}"
+            for chat, week, kind in conn.execute(
+                """SELECT chat_id,week,CASE WHEN week=1 AND announcement_id IS NULL
+                   THEN 'патчноут' ELSE 'карточка' END FROM season_posts WHERE sending=1"""
+            )
         )
         return (
             _status(conn, season) + season_observation.report(conn, season, moscow_now()) + pending
@@ -130,15 +109,22 @@ def _run(conn, args):
             raise ValueError("Укажите положительный номер сообщения")
         now = moscow_iso(moscow_now())
         result = conn.execute(
-            """UPDATE season_posts SET message_id=?,sending=0
+            """UPDATE season_posts SET
+               announcement_id=CASE WHEN week=1 AND announcement_id IS NULL THEN ? ELSE announcement_id END,
+               message_id=CASE WHEN week=1 AND announcement_id IS NULL THEN NULL ELSE ? END,
+               sending=0
             WHERE chat_id=? AND week=? AND sending=1 AND message_id IS NULL AND next_attempt_at<=?""",
-            (args.message_id, args.chat, args.week, now),
+            (args.message_id, args.message_id, args.chat, args.week, now),
         )
         if not result.rowcount:
             raise ValueError("Нет неподтверждённой отправки старше двух минут")
         return "Результат сверки записан."
     if args.command in ("podium", "announcement"):
-        return _podium(conn, season, announcement=args.command == "announcement")
+        return (
+            season_announcement.announcement(conn, season)
+            if args.command == "announcement"
+            else season_announcement.podium(conn, season)
+        )
     if args.command == "cancel":
         if (season and season["frozen_at"]) or (not season and not auto_transition.plan(conn)):
             raise ValueError("Отменить можно только план или паузу до фиксации S1")
