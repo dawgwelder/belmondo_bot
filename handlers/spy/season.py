@@ -8,7 +8,7 @@ from telegram.error import BadRequest, Forbidden, RetryAfter
 from config import logger
 from spy_game.webapp_auth import chat_handle
 from .context import _service
-from .formatting import _display_name
+from .formatting import LEGACY_MARKS, _display_name
 from .transport import _send_temporary_rich
 
 ROLES = {"signal": "Ловить сигнал", "noise": "Снять помехи"}
@@ -77,6 +77,7 @@ def public_card(context, data):
         lines.extend(
             [
                 "Верный ответ даёт 5 очков. Попытка одна.",
+                f"📋 Контракт +4 · {data['contract']}",
                 f"Ответили {data['completed']} · до {data['deadline']:%d.%m %H:%M} МСК",
             ]
         )
@@ -148,7 +149,7 @@ async def send_board(update, context, data, tab):
     entries = [e for e in data["boards"][tab] if e["rank"] <= 10 or private]
     heading = "🏆 " + TABS[tab]
     if tab == "current":
-        basis = "Пять лучших недель из шести · до 160 очков"
+        basis = "Пять лучших недель из шести · до 200 очков"
         if data["status"] == "scheduled":
             basis = f"Старт {datetime.fromisoformat(data['start_at']):%d.%m %H:%M} МСК"
     else:
@@ -164,7 +165,9 @@ async def send_board(update, context, data, tab):
             "rank"
         ] <= 3
         mark = ("🥇", "🥈", "🥉")[r["rank"] - 1] if medal else str(r["rank"]) + "."
-        lines.append(f"{mark} {r['name']}  ·  {values}")
+        badge = LEGACY_MARKS.get(r.get("legacy"))
+        suffix = f"  {badge}" if badge and tab != "archive" else ""
+        lines.append(f"{mark} {r['name']}{suffix}  ·  {values}")
     if not lines:
         lines.append("Пока нет участников.")
     if len(lines) > 35:
@@ -250,7 +253,7 @@ def _case_text(data, handle, selected=None):
                 ]
             )
         rows.append([key("Проверить связь", "open", "file")])
-    lines.extend(["", f"Сезон · {data['score']}/160"])
+    lines.extend(["", f"Сезон · {data['score']}/200"])
     if data["epilogue"]:
         lines.append(data["epilogue"])
     return "\n".join(lines), InlineKeyboardMarkup(rows) if rows else None
@@ -387,15 +390,19 @@ async def handle_season(update, context, category, value, *, data=None):
         return
     if value == "mine":
         rank = data["rank"] or "—"
+        totals = {}
+        for item in data["progress"]:
+            group = item["group"]
+            totals[group] = totals.get(group, 0) + item["count"] * item["points"]
+        contract = data["contract"]
         lines = [
-            f"Место {rank} · {data['score']}/160",
-            f"Неделя {data['week']} · {data['weeks'][data['week']-1]}/32",
+            f"Место {rank} · {data['score']}/200 · нед. {data['week']} · {data['weeks'][data['week']-1]}/40",
+            f"Развитие {totals['development']}/14 · События {totals['events']}/12",
+            f"Расследования {totals['investigations']}/10 · Контракт {totals['contract']}/4",
+            f"«{contract['title']}» · {contract['count']}/{contract['limit']}",
+            contract["description"],
         ]
-        lines.extend(
-            f"{p['label']} {p['count']}/{p['limit']} · +{p['points']} за раз"
-            for p in data["progress"]
-        )
-        await query.answer("\n".join(lines)[:200], show_alert=True)
+        await query.answer("\n".join(lines), show_alert=True)
         return
     await query.answer()
     if value in TABS:

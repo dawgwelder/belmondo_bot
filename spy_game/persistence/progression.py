@@ -5,6 +5,7 @@ import json
 import sqlite3
 from datetime import datetime
 from ..models import AgencyResult, AgencyStatus, EconomyStatus, PrestigeResult
+from ..season_reset import economy_start
 from .economy import EconomyRepository
 from .base import RepositoryComponent, RepositoryContext, _iso
 
@@ -31,7 +32,8 @@ class ProgressionRepository(RepositoryComponent):
             "SELECT enabled FROM chat_state WHERE chat_id = ?",
             (chat_id,),
         ).fetchone()
-        if chat is None or not chat["enabled"]:
+        start = economy_start(connection)
+        if chat is None or not chat["enabled"] or (start and now_value < start):
             return PrestigeResult(EconomyStatus.DISABLED, expected_reputation)
         self.economy.ensure_user(connection, user_id, username, display_name, now_value)
         user = connection.execute(
@@ -75,8 +77,8 @@ class ProgressionRepository(RepositoryComponent):
             ) VALUES (?, ?, 'prestige', 'reputation', ?, ?)
             """,
             (
-                # Founding an agency resets reputation and starts a new cycle.
-                f"prestige:{user_id}:{user['agency_level']}:{current}",
+                # Both founding an agency and resetting S1 restart the level cycle.
+                f"prestige:{'s2:' if start else ''}{user_id}:{user['agency_level']}:{current}",
                 user_id,
                 metadata,
                 now_value,
@@ -103,7 +105,8 @@ class ProgressionRepository(RepositoryComponent):
             expected_agency_level
         )
         required_agents = self.settings.agency_requirements(expected_agency_level)
-        if chat is None or not chat["enabled"]:
+        start = economy_start(connection)
+        if chat is None or not chat["enabled"] or (start and now_value < start):
             return AgencyResult(
                 AgencyStatus.DISABLED,
                 expected_agency_level,
@@ -176,7 +179,7 @@ class ProgressionRepository(RepositoryComponent):
             ) VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
-                f"agency:{user_id}:{current_level}",
+                f"agency:{'s2:' if start else ''}{user_id}:{current_level}",
                 user_id,
                 current_level,
                 current_level + 1,

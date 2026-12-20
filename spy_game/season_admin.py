@@ -46,6 +46,12 @@ def _arguments(argv):
     drain = commands.add_parser("drain", help="Остановить новые события и дуэли")
     warning = "Перед фиксацией остановите бота и другие процессы записи в игровую БД."
     freeze = commands.add_parser("freeze", help=warning, description=warning)
+    for subcommand in (schedule, freeze):
+        subcommand.add_argument(
+            "--reset-economy",
+            action="store_true",
+            help="Сбросить агентов, службу, репутацию и предметы после копии и фиксации S1",
+        )
     for subcommand in (drain, freeze):
         subcommand.add_argument("--start", required=True, type=_start, metavar="YYYY-MM-DD")
     freeze.add_argument(
@@ -70,6 +76,12 @@ def _status(conn, season):
             f"\nСтарт S2 {season['start_at']}\nФиксация S1 {season['frozen_at'] or 'ожидается'}"
         )
     scheduled = auto_transition.plan(conn)
+    if season and season["economy_reset_at"]:
+        phase += f"\nЭкономика сброшена · {season['economy_reset_at']}"
+    elif scheduled and scheduled["reset_economy"]:
+        phase += "\nЗапланирован сброс экономики после копии и фиксации S1"
+    elif scheduled or season:
+        phase += "\nБез сброса экономики"
     if scheduled:
         if scheduled["backup_path"]:
             phase += f"\nКопия перед фиксацией {scheduled['backup_path']}"
@@ -91,7 +103,14 @@ def _status(conn, season):
 def _run(conn, args):
     season = seasons.schedule(conn)
     if args.command == "schedule":
-        auto_transition.schedule(conn, args.db, args.start, args.backup_dir, moscow_now())
+        auto_transition.schedule(
+            conn,
+            args.db,
+            args.start,
+            args.backup_dir,
+            moscow_now(),
+            reset_economy=args.reset_economy,
+        )
         return _status(conn, season)
     if args.command == "status":
         pending = "".join(
@@ -150,7 +169,7 @@ def _run(conn, args):
     if pending := seasons.blockers(conn):
         raise ValueError(f"Есть незакрытые обязательства {pending}")
     _backup(args.db, args.backup)
-    seasons.freeze(conn, moscow_now())
+    seasons.freeze(conn, moscow_now(), reset_economy=args.reset_economy)
     return f"Итоги S1 зафиксированы. Копия проверена — {args.backup}\n" + _status(
         conn, seasons.schedule(conn)
     )

@@ -25,6 +25,8 @@ def announcement(conn, season):
     winners = _winners(conn, season)
     lines = []
     for line in NOTE.read_text(encoding="utf-8").splitlines():
+        if line.startswith("🔄 ") and not season["economy_reset_at"]:
+            line = "🔄 Ваша сеть, служба и инвентарь сохранены. Сезонные очки начинаются с нуля."
         if line[:1] in MEDALS:
             if line[:1] not in winners:
                 continue

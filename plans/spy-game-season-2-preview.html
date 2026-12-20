@@ -206,12 +206,13 @@
           <div class="row">
             <div>
               <p class="sub">Неделя 1 из 6</p>
-              <p class="number"><span id="points"></span> <small>/ 32 очка</small></p>
+              <p class="number"><span id="points"></span> <small>/ 40 очков</small></p>
             </div>
             <div class="standing"><p class="sub">Место в сезоне</p><p class="number" id="place"></p></div>
           </div>
           <div class="meter" aria-hidden="true"><div id="bar"></div></div>
-          <p class="sub">В зачёт идут пять лучших недель. За сезон можно набрать до 160 очков.</p>
+          <p class="sub">В зачёт идут пять лучших недель. За сезон можно набрать до 200 очков.</p>
+          <p class="sub">✓ Контракт «Новые связи» · обмен, набор и разведка · +4</p>
         </div>
         <article class="case-file" id="file">
           <div class="row"><span class="eyebrow">Дело недели № 1</span><span id="case-status"></span></div>
@@ -342,8 +343,10 @@
     let answer = null;
     const correct = () => answer === "station";
     const weekly = () => [
-      ["Набор", 1, 3, 4], ["Группа", 2, 2, 4], ["Погоня", 2, 1, 3],
-      ["Разведка", 3, 1, 3], ["Дело недели", 5, Number(correct()), 1]
+      ["Обмен", 3, 1, 3], ["Рост или 4-й обмен", 5, 0, 1],
+      ["Набор", 1, 3, 4], ["Группа", 2, 2, 2], ["Погоня", 2, 1, 2],
+      ["Разведка", 1, 1, 5], ["Дело недели", 5, Number(correct()), 1],
+      ["Контракт", 4, 1, 1]
     ];
     function fillRows(target, rows, header = false) {
       target.replaceChildren();
@@ -378,13 +381,13 @@
     function render() {
       const entries = weekly();
       const points = entries.reduce((sum, [,value,count]) => sum + value * count, 0);
-      const season = [["radar",19],["volna",15],["atlas",13],["mayak",points],["sever",8]]
+      const season = [["radar",23],["volna",20],["atlas",18],["mayak",points],["sever",8]]
         .sort((a,b) => b[1] - a[1]);
       const place = season.findIndex(([name]) => name === "mayak") + 1;
       byId("points").textContent = points;
       byId("place").textContent = "№ " + place;
-      byId("bar").style.width = (100 * points / 32) + "%";
-      byId("total").textContent = points + " / 32";
+      byId("bar").style.width = (100 * points / 40) + "%";
+      byId("total").textContent = points + " / 40";
       fillRows(byId("weekly"), entries.map(([name,value,count,cap]) =>
         [name, "+" + value, name === "Дело недели" && answer && !correct() ? "Ошибка" : count + " / " + cap, value * count]));
       renderRatings(season);
@@ -401,7 +404,7 @@
         : correct() ? "Вы нашли курьера и получили 5 очков." : "Встреча сорвалась. За это дело вы получили 0 очков.";
       byId("verdict").classList.toggle("missed", !correct());
       byId("verdict").textContent = correct() ? "Курьер найден · +5 очков" : "Встреча сорвалась · 0 очков";
-      byId("chosen").textContent = answer ? "Вы выбрали «" + stations[answer] + "». За неделю у вас " + points + " из 32 очков." : "";
+      byId("chosen").textContent = answer ? "Вы выбрали «" + stations[answer] + "». За неделю у вас " + points + " из 40 очков." : "";
       byId("to-rating").textContent = "К рейтингу · место № " + place;
       const choice = form.elements.choice.value;
       byId("confirm").disabled = !choice || Boolean(answer);

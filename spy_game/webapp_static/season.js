@@ -9,6 +9,21 @@ window.SpySeason = ({ $, element, actionButton, row, navigate, showNotice, confi
   let draft = null;
   const roles = {signal: "Ловить сигнал", noise: "Снять помехи"};
   const votes = {rescue: "Вывести группу", listen: "Оставить канал открытым"};
+  const weekMax = 40;
+  const seasonMax = 5 * weekMax;
+  const groups = {
+    development: "Развитие",
+    events: "События",
+    investigations: "Расследования",
+    contract: "Контракт"
+  };
+  const legacyMarks = new Map([
+    ["gold", {rank: "I", title: "Золото S1"}],
+    ["silver", {rank: "II", title: "Серебро S1"}],
+    ["bronze", {rank: "III", title: "Бронза S1"}],
+    ["veteran", {rank: "", title: "Ветеран сети · S1"}]
+  ]);
+  const resetNote = "Агенты, репутация, уровень службы, инвентарь и экипировка обнулены перед стартом S2. Итоги S1, заслуги и титулы сохранены.";
   const moscow = new Intl.DateTimeFormat("ru-RU", {
     timeZone: "Europe/Moscow", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
   });
@@ -17,6 +32,47 @@ window.SpySeason = ({ $, element, actionButton, row, navigate, showNotice, confi
     const {season, context} = getState();
     return !needsRefresh && context.can_mutate && season?.status === "active" && season.case?.week === season.week;
   };
+
+  // Only authenticated legacy marks are carried across seasons. Never infer one from a live rank.
+  function insignia(legacy, compact = false) {
+    const mark = legacyMarks.get(legacy);
+    if (!mark) return null;
+    const ns = "http://www.w3.org/2000/svg";
+    const image = document.createElementNS(ns, "svg");
+    image.setAttribute("viewBox", "0 0 72 72");
+    image.setAttribute("aria-hidden", "true");
+    image.setAttribute("class", "insignia " + legacy);
+    const symbol = document.createElementNS(ns, "use");
+    symbol.setAttribute("href", "#first-" + legacy);
+    image.append(symbol);
+    if (!compact) return image;
+    const badge = element("span", "legacy-badge");
+    badge.title = "Первый канал · " + mark.title;
+    badge.setAttribute("role", "img");
+    badge.setAttribute("aria-label", badge.title);
+    badge.append(image, element("span", "", mark.rank ? "S1 · " + mark.rank : "S1"));
+    return badge;
+  }
+
+  function renderLegacy(s) {
+    const mark = legacyMarks.get(s?.legacy);
+    const header = $("profile-header");
+    const button = $("legacy-sign");
+    const caption = $("legacy-caption");
+    $("standard-seal").classList.toggle("hidden", Boolean(mark));
+    button.hidden = caption.hidden = $("legacy-help").hidden = !mark;
+    button.replaceChildren();
+    caption.textContent = "";
+    if (!mark) {
+      delete header.dataset.legacy;
+      button.removeAttribute("aria-label");
+      return;
+    }
+    header.dataset.legacy = s.legacy;
+    button.append(insignia(s.legacy));
+    caption.textContent = "Первый канал · " + (mark.rank ? mark.title : "S1");
+    button.setAttribute("aria-label", "Открыть награды. Первый канал · " + mark.title);
+  }
 
   function nextStep(season) {
     const file = season.case;
@@ -28,10 +84,13 @@ window.SpySeason = ({ $, element, actionButton, row, navigate, showNotice, confi
     const lane = season.progress.find(item => item.count < item.limit && item.label !== "Дело недели");
     if (!lane) return "Лимиты обычных операций исчерпаны. Добыча остаётся доступной.";
     const hint = {
+      "Обмен": "Проведите обмен в «Контактах» или на встрече Центра",
+      "Повышение или 4-й обмен": "Повысьте репутацию, учредите службу или проведите четвёртый обмен",
       "Набор": "Успейте занять место в наборе",
-      "Группа": "Соберите полную группу",
+      "Группа": "Соберите группу из трёх агентов",
       "Погоня": "Удержите цель до финиша",
-      "Разведка": "Победите в «Кроте», «Перехвате» или «Тайнике»"
+      "Разведка": "Победите в «Кроте», «Перехвате» или «Тайнике»",
+      "Контракт недели": "Завершите контракт недели"
     };
     return `${hint[lane.label] || lane.label} · +${lane.points} к счёту недели.`;
   }
@@ -41,19 +100,33 @@ window.SpySeason = ({ $, element, actionButton, row, navigate, showNotice, confi
     const scheduled = s.status === "scheduled";
     $("week").textContent = active ? `Неделя ${s.week} из 6` : scheduled ? "Сезон 2"
       : s.status === "settling" ? "Идёт расчёт" : "Итоги сезона 2";
-    $("week-points").textContent = active ? `${s.weeks[s.week - 1]} / 32` : scheduled ? "Скоро старт" : `${s.score} / 160`;
+    $("week-points").textContent = active ? `${s.weeks[s.week - 1]} / ${weekMax}` : scheduled ? "Скоро старт" : `${s.score} / ${seasonMax}`;
+    $("week-bar").max = weekMax;
     $("week-bar").value = s.weeks[s.week - 1];
     $("week-bar").hidden = !active;
     $("season-place").textContent = scheduled ? "Итоги S1 →" : s.rank ? `Место № ${s.rank} →` : "Без места →";
-    $("week-end").textContent = active ? `До ${date(s.week_end)} · за сезон ${s.score} из 160`
+    $("week-end").textContent = active ? `До ${date(s.week_end)} · за сезон ${s.score} из ${seasonMax}`
       : scheduled ? `Начало ${date(s.start_at)}` : `Приём ответов завершён ${date(s.end_at)}`;
     $("next-step").textContent = active ? nextStep(s)
-      : scheduled ? "Сеть сохранена. Итоги первого сезона доступны в архиве."
+      : scheduled ? (s.economy_reset ? resetNote : "Итоги первого сезона доступны в архиве.")
       : s.epilogue || "В зачёт входят пять лучших недель из шести.";
     const listening = s.epilogue?.includes("Канал остался открытым");
     $("epilogue-art").classList.toggle("hidden", !s.epilogue);
     $("epilogue-listen").classList.toggle("hidden", !listening);
     $("epilogue-rescue").classList.toggle("hidden", Boolean(listening));
+  }
+
+  function renderContract(s) {
+    const contract = s?.contract;
+    const box = $("week-contract");
+    box.hidden = !contract || s.status === "scheduled";
+    if (box.hidden) return;
+    box.classList.toggle("fulfilled", contract.completed);
+    $("contract-tag").textContent = contract.completed ? "Контракт выполнен · +4"
+      : s.status === "active" ? "Контракт недели · +4" : "Срок контракта истёк · 0";
+    $("contract-title").textContent = contract.title;
+    $("contract-progress").textContent = `${contract.count} / ${contract.limit}`;
+    $("contract-description").textContent = contract.description;
   }
 
   // Draw only the public features of this player's stations. Positions change by variant.
@@ -238,17 +311,29 @@ window.SpySeason = ({ $, element, actionButton, row, navigate, showNotice, confi
       cell.append(element("small", "", "№ " + (index + 1)), element("b", "", index < s.week ? value : "—"));
       weeks.append(cell);
     });
-    $("season-total").textContent = `${s.score} из 160 очков`;
+    $("season-total").textContent = `${s.score} из ${seasonMax} очков`;
     const deficit = Math.max(0, Math.min(...s.weeks.slice(0, 5)) - s.weeks[5] + 1);
     $("score-rule").textContent = "Считаем пять лучших недель из шести."
       + (dropped >= 0 ? ` Вне зачёта неделя № ${dropped + 1}.` : "")
-      + (s.status === "active" && dropped === 5 && deficit <= 32 - s.weeks[5]
+      + (s.status === "active" && dropped === 5 && deficit <= weekMax - s.weeks[5]
         ? ` До улучшения результата осталось набрать ещё ${deficit}.` : "");
     $("settling").textContent = s.settling_weeks.length ? `Идёт расчёт за недели № ${s.settling_weeks.join(", ")}.` : "";
-    $("progress-title").textContent = `Неделя ${s.week} · ${s.weeks[s.week - 1]} / 32`;
+    $("progress-title").textContent = `Неделя ${s.week} · ${s.weeks[s.week - 1]} / ${weekMax}`;
     const ledger = $("weekly");
     ledger.replaceChildren();
-    for (const {label, points, count, limit} of s.progress) {
+    let previous;
+    for (const {group, label, points, count, limit} of s.progress) {
+      if (group !== previous && groups[group]) {
+        const members = s.progress.filter(lane => lane.group === group);
+        const total = field => members.reduce((sum, lane) => sum + lane.points * lane[field], 0);
+        const heading = element("tr", "ledger-heading");
+        const name = element("th", "", groups[group]);
+        name.colSpan = 3;
+        name.scope = "row";
+        heading.append(name, element("td", "", total("count") + "/" + total("limit")));
+        ledger.append(heading);
+      }
+      previous = group;
       const tr = element("tr");
       for (const field of [label, "+" + points, `${count}/${limit}`, count * points]) tr.append(element("td", "", field));
       ledger.append(tr);
@@ -279,7 +364,9 @@ window.SpySeason = ({ $, element, actionButton, row, navigate, showNotice, confi
     $("season-details").hidden = !current;
     $("ranking-rule").textContent = current
       ? (s.rank ? `Ваше место № ${s.rank}. ` : "Место появится после первых очков. ") + "При равенстве очков место общее."
-      : (board === "archive" ? "Итоги первого сезона зафиксированы. " : "") + "По порядку учитываются служба, репутация, число агентов Tier 3+ и общий состав.";
+      : (board === "archive" ? "Итоги первого сезона зафиксированы. "
+        : s?.economy_reset ? "Карьера учитывает сеть, собранную со второго сезона. " : "")
+        + "По порядку учитываются служба, репутация, число агентов Tier 3+ и общий состав.";
     const entries = s ? s.boards[board] : state.leaderboard;
     if (board === "archive" && !entries.some(item => item.mine)) {
       $("ranking-rule").textContent = "В S1 не участвовали. " + $("ranking-rule").textContent;
@@ -293,7 +380,8 @@ window.SpySeason = ({ $, element, actionButton, row, navigate, showNotice, confi
       const seal = medal ? `Печать S${current ? 2 : 1} · место № ${item.rank}` : "";
       const description = current ? seal || `Место № ${item.rank}`
         : [seal, `Служба ${item.agency_level} · репутация ${item.reputation}`, `Tier 3+ · ${item.rare_agents} · всего ${item.total_agents}`].filter(Boolean).join("\n");
-      const card = row(rank, item.name + (item.mine ? " · вы" : ""), description, current ? String(item.score) : "", "rank-row");
+      const card = row(rank, item.name + (item.mine ? " · вы" : ""), description,
+        current ? String(item.score) : "", "rank-row", insignia(item.legacy, true));
       if (item.mine) card.classList.add("mine");
       if (medal) card.classList.add("podium");
       target.append(card);
@@ -307,6 +395,13 @@ window.SpySeason = ({ $, element, actionButton, row, navigate, showNotice, confi
     $("edition").textContent = s ? "Spy Clicker · Сезон 2" : "Оперативный центр";
     $("season-overview").hidden = !s;
     $("season-help").hidden = !s;
+    $("season-pause").hidden = s?.status !== "scheduled" || !s.economy_reset;
+    $("season-pause").textContent = $("season-pause").hidden ? ""
+      : "Операции и обмены откроются со стартом сезона. Архив и выбор титула уже доступны.";
+    $("career-note").hidden = !s?.economy_reset || s.status === "scheduled";
+    $("career-note").textContent = $("career-note").hidden ? "" : resetNote;
+    renderLegacy(s);
+    renderContract(s);
     renderArchive(s?.previous_cases);
     $("file").hidden = !s?.case || s.status === "scheduled";
     if ($("file").hidden) {

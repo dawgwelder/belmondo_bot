@@ -87,6 +87,101 @@ async def test_schedule_refuses_missing_or_shared_backup_directory_and_past_star
     assert await game.database.read(seasons.schedule) is None
 
 
+async def test_only_explicit_reset_can_upgrade_a_pending_plan(game, backups, capsys):
+    opts = ("schedule", "--start", "2026-12-21", "--backup-dir", backups, "--reset-economy")
+    assert schedule(game, backups) == 0
+    await advance(game, NOW)
+    assert (await game.database.read(auto_transition.plan))["reset_economy"] == 0
+    assert cli(game, *opts) == 0
+    plan = await game.database.read(auto_transition.plan)
+    assert plan["reset_economy"] == 1 and not plan["first_seen_at"]
+    assert schedule(game, backups) == 1
+    assert await game.select_achievement_title(1, "first")
+    await advance(game, NOW)
+    assert cli(game, *opts) == 0
+    assert (await game.database.read(auto_transition.plan))["first_seen_at"] == moscow_iso(NOW)
+    await advance(game, DRAIN)
+    assert (await game.get_leaderboard())[0].total_agents == 2
+    await advance(game, FREEZE)
+    data = await game.season.view(1, now=FREEZE)
+    assert data["economy_reset"] and data["legacy"] == "gold"
+    assert data["boards"]["career"][0]["total_agents"] == 0
+    assert data["boards"]["archive"][0]["total_agents"] == 2
+    assert (await game.get_achievements(1))["title_id"] == "first"
+    capsys.readouterr()
+    assert cli(game, "announcement") == 0
+    note = capsys.readouterr().out
+    assert "сброшены" in note and "🥇 @u1" in note and "Ветеран сети" in note
+    assert "40 очков" in note and "200 очков" in note
+    with closing(auto_transition.open_db(next(backups.glob("*.sqlite3")))) as saved:
+        assert saved.execute("SELECT sum(amount) FROM user_agents").fetchone()[0] == 2
+        assert seasons.schedule(saved)["economy_reset_at"] is None
+    await grant_agents(game, 1, {"informant": 3})
+    await advance(game, START)
+    assert (await game.get_leaderboard())[0].total_agents == 3
+
+
+async def test_unarmed_drain_cannot_be_upgraded_to_reset(game, backups):
+    assert schedule(game, backups) == 0
+    await advance(game, DRAIN)
+    assert (
+        cli(game, "schedule", "--start", "2026-12-21", "--backup-dir", backups, "--reset-economy")
+        == 1
+    )
+    await advance(game, FREEZE)
+    assert not (await game.season.view(1, now=START))["economy_reset"]
+    assert (await game.get_leaderboard())[0].total_agents == 2
+
+
+async def test_reset_failure_rolls_back_medals_archive_and_inventory(game, backups):
+    assert (
+        cli(game, "schedule", "--start", "2026-12-21", "--backup-dir", backups, "--reset-economy")
+        == 0
+    )
+    await advance(game, DRAIN)
+    await game.database.transaction(
+        lambda c: c.execute(
+            """CREATE TRIGGER broken_freeze BEFORE UPDATE OF frozen_at ON spy_seasons
+        BEGIN SELECT RAISE(ABORT, 'after reset'); END"""
+        )
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="after reset"):
+        await advance(game, FREEZE)
+    assert not (await game.database.read(auto_transition.plan))["backup_path"]
+    assert not (await game.database.read(seasons.schedule))["economy_reset_at"]
+    assert (await game.get_leaderboard())[0].total_agents == 2
+    assert not await game.select_achievement_title(1, "s1veteran")
+    assert not await game.database.read(
+        lambda c: c.execute("SELECT 1 FROM season_standings").fetchone()
+    )
+    await game.database.transaction(lambda c: c.execute("DROP TRIGGER broken_freeze"))
+    await advance(game, FREEZE + timedelta(seconds=30))
+    assert (await game.season.view(1, now=START))["economy_reset"]
+    assert len(list(backups.glob("*.sqlite3"))) == 2
+
+
+async def test_badge_requires_s1_participation_but_not_a_winning_balance(game, backups):
+    for uid in (2, 3):
+        await grant_agents(game, uid, {"informant": 1})
+    for uid in (4, 5):
+        await grant_agents(game, uid, {})
+    await game.database.transaction(
+        lambda c: c.execute(
+            """INSERT INTO economy_history(idempotency_key,user_id,action,recipe_id,created_at)
+        VALUES('old-operation',4,'exchange','example',?)""",
+            (moscow_iso(NOW),),
+        )
+    )
+    assert schedule(game, backups) == 0
+    await advance(game, DRAIN)
+    await advance(game, FREEZE)
+    assert (await game.season.view(4, now=START))["legacy"] == "veteran"
+    for uid in (5, 6):
+        await grant_agents(game, uid, {"informant": 10})
+        assert (await game.season.view(uid, now=START))["legacy"] is None
+        assert not await game.select_achievement_title(uid, "s1veteran")
+
+
 @pytest.mark.parametrize("draining", [False, True])
 async def test_cancel_before_freeze_prevents_future_ticks_from_rearming(game, backups, draining):
     assert schedule(game, backups) == 0

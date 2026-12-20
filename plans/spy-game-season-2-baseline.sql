@@ -123,4 +123,55 @@ SELECT min(substr(e.created_at,1,10)) AS first_day,
        count(DISTINCT CASE WHEN e.event_type='cooperative_operation' AND h.outcome='rewarded' THEN e.id END) AS teams
 FROM events e LEFT JOIN event_history h ON h.event_id=e.id AND h.user_id IS NOT NULL;
 
+-- Финальные правила S2 на действиях S1. Недели 1–4, без дел недели.
+-- Доходы и расходы реальны для старых сетей. Новая экономика здесь не моделируется.
+WITH sources AS (
+    SELECT DISTINCT e.id, e.created_at, h.user_id, e.event_type AS kind
+    FROM game_events e JOIN event_history h ON h.event_id=e.id
+    WHERE e.message_id IS NOT NULL AND e.status<>'cancelled'
+      AND h.user_id IS NOT NULL AND h.event_type=e.event_type AND h.chat_id=e.chat_id
+      AND json_extract(e.payload_json,'$.manual')=0 AND (
+          (e.event_type IN ('recruitment','find_mole','dead_drop') AND h.outcome='won')
+          OR (e.event_type IN ('cooperative_operation','chase') AND h.outcome='rewarded')
+          OR (e.event_type='intercept' AND h.outcome IN ('won','correct'))
+          OR (e.event_type IN ('handler','npc') AND h.outcome='exchanged')
+      )
+    UNION ALL
+    SELECT id, created_at, user_id, action FROM economy_history
+    WHERE source_event_id IS NULL AND (
+        (action='exchange' AND json_extract(metadata_json,'$.source')='operational_center')
+        OR (action='prestige' AND recipe_id='reputation')
+    )
+    UNION ALL
+    SELECT id, created_at, user_id, 'agency' FROM agency_history
+), weekly AS (
+    SELECT user_id,
+           1 + CAST((julianday(substr(created_at,1,10))-julianday('2026-11-16'))/7 AS INTEGER) AS wk,
+           sum(kind IN ('handler','npc','exchange')) AS trades,
+           sum(kind IN ('prestige','agency')) AS promotions,
+           sum(kind='recruitment') AS net, sum(kind='cooperative_operation') AS team,
+           sum(kind='chase') AS chase, sum(kind IN ('find_mole','dead_drop','intercept')) AS intel
+    FROM sources WHERE created_at>='2026-11-16' AND created_at<'2026-12-14'
+    GROUP BY user_id, wk
+), points AS (
+    SELECT user_id, wk,
+           3*min(3,trades) + 5*(trades>=4 OR promotions>0) AS development,
+           min(net,4) + 2*min(team,2) + 2*min(chase,2) AS events,
+           min(intel,5) AS investigations,
+           4*(trades>0 AND CASE wk
+               WHEN 1 THEN net AND intel WHEN 2 THEN team AND intel
+               WHEN 3 THEN net AND chase WHEN 4 THEN chase AND intel END) AS contract
+    FROM weekly
+), scores AS (
+    SELECT *, development+events+investigations+contract AS total FROM points
+), players AS (
+    SELECT sum(total) AS score, row_number() OVER (ORDER BY sum(total) DESC) AS place
+    FROM scores GROUP BY user_id
+)
+SELECT count(DISTINCT user_id) AS players, count(*) AS player_weeks,
+       sum(development=14) AS max_development, sum(contract=4) AS contracts,
+       sum(total=35) AS max_without_case, sum(total) AS awarded,
+       round(100.0*(SELECT sum(score) FROM players WHERE place<=3)/sum(total),1) AS top3_pct
+FROM scores;
+
 ROLLBACK;

@@ -21,13 +21,27 @@ S1_RARE = (
 )
 # One score per user and source, regardless of inventory or the number of drops.
 LANES = {
-    "net": ("Набор", 1, 4),
-    "team": ("Группа", 2, 4),
-    "chase": ("Погоня", 2, 3),
-    "intel": ("Разведка", 3, 3),
-    "case": ("Дело недели", 5, 1),
+    "exchange": ("Обмен", 3, 3, "development"),
+    "growth": ("Повышение или 4-й обмен", 5, 1, "development"),
+    "net": ("Набор", 1, 4, "events"),
+    "team": ("Группа", 2, 2, "events"),
+    "chase": ("Погоня", 2, 2, "events"),
+    "intel": ("Разведка", 1, 5, "investigations"),
+    "case": ("Дело недели", 5, 1, "investigations"),
+    "contract": ("Контракт недели", 4, 1, "contract"),
 }
+CONTRACTS = {
+    1: ("Новые связи", ("exchange", "net", "intel")),
+    2: ("Наблюдатели", ("exchange", "team", "intel")),
+    3: ("Быстрый набор", ("exchange", "net", "chase")),
+    4: ("По горячим следам", ("exchange", "chase", "intel")),
+    5: ("Сбор группы", ("exchange", "net", "team")),
+    6: ("Выход из кольца", ("exchange", "team", "chase")),
+}
+RANGE_LANES = {"net", "team", "chase", "intel"}
 RESULTS = {
+    ("handler", "exchanged"): "exchange",
+    ("npc", "exchanged"): "exchange",
     ("recruitment", "won"): "net",
     ("cooperative_operation", "rewarded"): "team",
     ("chase", "rewarded"): "chase",
@@ -132,7 +146,33 @@ def _medals(c, sid, timestamp):
         progress(c, uid, f"s{sid}{medal}", 1, timestamp)
 
 
-def freeze(c, now):
+def _veterans(c, stamp):
+    # Membership or opening an empty profile alone is not participation.
+    # A recorded attempt counts even if the player lost the entire network.
+    players = c.execute(
+        """SELECT user_id FROM season_standings WHERE season_id=1 AND (
+            rank<=3 OR total_agents>0 OR reputation>0 OR agency_level>0 OR user_id IN (
+                SELECT user_id FROM user_items WHERE amount>0
+                UNION ALL SELECT user_id FROM event_history WHERE user_id IS NOT NULL
+                UNION ALL SELECT user_id FROM event_participants
+                UNION ALL SELECT user_id FROM intercept_game_runs
+                UNION ALL SELECT user_id FROM dead_drop_game_runs
+                UNION ALL SELECT user_id FROM find_mole_game_runs
+                UNION ALL SELECT r.user_id FROM death_mission_ledger l
+                    JOIN death_mission_runs r ON r.id=l.run_id WHERE l.action='reserve'
+                UNION ALL SELECT user_id FROM economy_history
+                UNION ALL SELECT user_id FROM agency_history
+                UNION ALL SELECT user_id FROM slot_spins
+                UNION ALL SELECT challenger_user_id FROM spy_duel_history
+                UNION ALL SELECT opponent_user_id FROM spy_duel_history
+            )
+        )"""
+    )
+    for (uid,) in players:
+        progress(c, uid, "s1veteran", 1, stamp)
+
+
+def freeze(c, now, *, reset_economy=False):
     """Freeze the complete S1 ordering exactly once, including empty profiles."""
     row = schedule(c)
     if not row or row["rules_version"] != 1:
@@ -170,6 +210,11 @@ def freeze(c, now):
     if c.execute("SELECT 1 FROM season_scores LIMIT 1").fetchone():
         raise ValueError("Журнал S2 не пуст")
     _medals(c, 1, moscow_iso(now))
+    _veterans(c, moscow_iso(now))
+    if reset_economy:
+        from . import season_reset
+
+        season_reset.reset_economy(c, now)
     c.execute("UPDATE spy_seasons SET frozen_at=? WHERE id=2", (moscow_iso(now),))
     return True
 
@@ -187,14 +232,40 @@ def best_five(weeks):
     return sum(weeks) - min(weeks)
 
 
-def _record(c, uid, week, lane, source, stamp, correct=True):
-    kind = "case" if lane == "case" else "event"
-    _, points, limit = LANES[lane]
-    count = c.execute(
-        """SELECT count(*) FROM season_scores
-        WHERE user_id=? AND week=? AND lane=? AND points>0""",
-        (uid, week, lane),
-    ).fetchone()[0]
+def _counts(c, uid, week):
+    return dict(
+        c.execute(
+            """SELECT lane,count(*) FROM season_scores
+            WHERE user_id=? AND week=? AND points>0 GROUP BY lane""",
+            (uid, week),
+        )
+    )
+
+
+def contract_brief(week):
+    """Public route, without a player's checkmarks."""
+    title, steps = CONTRACTS[week]
+    return title + " · " + " + ".join(LANES[step][0].lower() for step in steps)
+
+
+def _contract(week, counts):
+    title, steps = CONTRACTS[week]
+    return dict(
+        title=title,
+        description=" · ".join(("✓ " if step in counts else "") + LANES[step][0] for step in steps),
+        count=sum(step in counts for step in steps),
+        limit=len(steps),
+        completed="contract" in counts,
+    )
+
+
+def _record(c, uid, week, lane, source, stamp, *, kind="event", correct=True):
+    counts = _counts(c, uid, week)
+    # A fourth paid exchange is an alternative to promotion, never a second bonus.
+    if lane == "exchange" and counts.get(lane) == LANES[lane][2] and "growth" not in counts:
+        lane = "growth"
+    _, points, limit, _ = LANES[lane]
+    count = counts.get(lane, 0)
     reason = "incorrect" if not correct else "limit" if count >= limit else "earned"
     points = points if reason == "earned" else 0
     weeks = _weeks(c, uid)
@@ -207,32 +278,43 @@ def _record(c, uid, week, lane, source, stamp, correct=True):
         ON CONFLICT(season_id,user_id,source_kind,source_id) DO NOTHING""",
         (uid, week, lane, kind, source, points, best_five(weeks) - before, reason, stamp),
     )
-    if wrote.rowcount and points:
-        progress(c, uid, "s2steady", sum(n > 0 for n in weeks), stamp)
-        if kind == "case":
-            solved = c.execute(
-                """SELECT count(*) FROM season_scores
-                WHERE user_id=? AND lane='case' AND points>0""",
-                (uid,),
-            ).fetchone()[0]
-            progress(c, uid, "s2cases", solved, stamp)
-        else:
-            distinct = c.execute(
-                """SELECT count(DISTINCT lane) FROM season_scores
-                WHERE user_id=? AND week=? AND source_kind='event' AND points>0""",
-                (uid, week),
-            ).fetchone()[0]
-            progress(c, uid, "s2range", distinct, stamp)
+    if not wrote.rowcount or not points:
+        return
+    counts[lane] = count + 1
+    progress(c, uid, "s2steady", sum(n > 0 for n in weeks), stamp)
+    if kind == "case":
+        solved = c.execute(
+            """SELECT count(*) FROM season_scores
+            WHERE user_id=? AND lane='case' AND points>0""",
+            (uid,),
+        ).fetchone()[0]
+        progress(c, uid, "s2cases", solved, stamp)
+    if lane in RANGE_LANES:
+        progress(c, uid, "s2range", len(RANGE_LANES.intersection(counts)), stamp)
+    # Only a newly qualified step can finish the route. The award has its own
+    # idempotency key and delta, including when week six displaces another week.
+    _, steps = CONTRACTS[week]
+    if not count and lane in steps and all(step in counts for step in steps):
+        _record(c, uid, week, "contract", str(week), stamp, kind="contract")
 
 
 def score_case(c, user_id, week, correct, now):
     if week != active_week(c, now):
         raise ValueError("Дело этой недели недоступно")
-    _record(c, user_id, week, "case", str(week), moscow_iso(now), correct)
+    _record(c, user_id, week, "case", str(week), moscow_iso(now), kind="case", correct=correct)
 
 
 def drain(c):
-    """Project published server outcomes before commit, including late attachment."""
+    """Project charged operations and published server outcomes before commit."""
+    actions = c.execute(
+        """SELECT source_kind,source_id,user_id,lane,created_at
+           FROM season_development_pending ORDER BY rowid"""
+    ).fetchall()
+    for kind, source, uid, lane, stamp in actions:
+        if week := active_week(c, datetime.fromisoformat(stamp)):
+            _record(c, uid, week, lane, str(source), stamp, kind=kind)
+    if actions:
+        c.execute("DELETE FROM season_development_pending")
     pending = c.execute("SELECT event_id FROM season_pending").fetchall()
     if not pending:
         return
@@ -308,11 +390,20 @@ def close_if_due(c, now):
 
 
 def boards(c, uid, closed):
+    badges = {
+        user: ("gold", "silver", "bronze")[rank - 1] if rank <= 3 else "veteran"
+        for user, rank in c.execute(
+            """SELECT s.user_id,s.rank FROM season_standings s
+               JOIN user_achievements a ON a.user_id=s.user_id
+               WHERE s.season_id=1 AND a.achievement_id='s1veteran'"""
+        )
+    }
     career = [
         dict(
             rank=r.rank,
             name=r.display_name,
             mine=r.user_id == uid,
+            legacy=badges.get(r.user_id),
             agency_level=r.agency_level,
             reputation=r.reputation,
             rare_agents=r.rare_agents,
@@ -326,6 +417,7 @@ def boards(c, uid, closed):
             rank=r["rank"],
             name=r["public_name"],
             mine=r["user_id"] == uid,
+            legacy=badges.get(r["user_id"]),
             agency_level=r["agency_level"],
             reputation=r["reputation"],
             rare_agents=r["rare_agents"],
@@ -349,7 +441,7 @@ def boards(c, uid, closed):
         career=career,
         archive=archive,
         current=[
-            dict(rank=rank, name=name, mine=user == uid, score=score)
+            dict(rank=rank, name=name, mine=user == uid, score=score, legacy=badges.get(user))
             for user, rank, name, score in current
             if rank <= 10 or user == uid
         ],
@@ -373,13 +465,7 @@ def summary(c, uid, now):
     )
     tables = boards(c, uid, status == "closed")
     mine = next((r for r in tables["current"] if r["mine"]), {})
-    counts = dict(
-        c.execute(
-            """SELECT lane,count(*) FROM season_scores
-        WHERE user_id=? AND week=? AND points>0 GROUP BY lane""",
-            (uid, week),
-        )
-    )
+    counts = _counts(c, uid, week)
     history = [
         dict(label=LANES[lane][0], week=w, points=p, delta=d, created_at=t, reason=r)
         for lane, w, p, d, t, r in c.execute(
@@ -398,6 +484,8 @@ def summary(c, uid, now):
     ]
     return dict(
         status=status,
+        economy_reset=bool(row["economy_reset_at"]),
+        legacy=next((r["legacy"] for r in tables["archive"] if r["mine"]), None),
         start_at=row["start_at"],
         end_at=row["end_at"],
         week=week,
@@ -406,9 +494,10 @@ def summary(c, uid, now):
         score=mine.get("score", 0),
         rank=mine.get("rank"),
         weeks=_weeks(c, uid),
+        contract=_contract(week, counts),
         progress=[
-            dict(label=name, points=points, limit=limit, count=counts.get(key, 0))
-            for key, (name, points, limit) in LANES.items()
+            dict(label=name, points=points, limit=limit, count=counts.get(key, 0), group=group)
+            for key, (name, points, limit, group) in LANES.items()
         ],
         history=history,
         boards=tables,

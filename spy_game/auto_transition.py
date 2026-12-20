@@ -17,18 +17,21 @@ def plan(conn):
     return conn.execute("SELECT * FROM spy_season_transition WHERE id=2").fetchone()
 
 
-def schedule(conn, db, start, backup_dir, now):
+def schedule(conn, db, start, backup_dir, now, *, reset_economy=False):
     existing = plan(conn)
     source = str(db.resolve(strict=True))
     folder = backup_dir.resolve(strict=True)
     if existing:
-        if (existing["db_path"], existing["start_at"], existing["backup_dir"]) == (
+        if (existing["db_path"], existing["start_at"], existing["backup_dir"]) != (
             source,
             moscow_iso(start),
             str(folder),
         ):
+            raise ValueError("Уже есть другой план перехода")
+        if existing["reset_economy"] == reset_economy:
             return
-        raise ValueError("Уже есть другой план перехода")
+        if existing["reset_economy"]:
+            raise ValueError("План уже включает сброс экономики. Сначала отмените план.")
     if seasons.schedule(conn):
         raise ValueError("Переход уже начат")
     if not folder.is_dir() or folder.stat().st_mode & 0o077:
@@ -44,15 +47,23 @@ def schedule(conn, db, start, backup_dir, now):
         probe = Path(temp) / "probe"
         probe.touch(mode=0o600)
         os.link(probe, Path(temp) / "linked")
+    if existing:
+        # Explicit opt-in before drain. Require a fresh acknowledgement by the writer.
+        conn.execute(
+            "UPDATE spy_season_transition SET reset_economy=1,first_seen_at=NULL WHERE id=2"
+        )
+        return
     conn.execute(
-        """INSERT INTO spy_season_transition(id,db_path,drain_at,freeze_at,start_at,backup_dir)
-           VALUES(2,?,?,?,?,?)""",
+        """INSERT INTO spy_season_transition
+           (id,db_path,drain_at,freeze_at,start_at,backup_dir,reset_economy)
+           VALUES(2,?,?,?,?,?,?)""",
         (
             source,
             moscow_iso(drain),
             moscow_iso(start - timedelta(minutes=5)),
             moscow_iso(start),
             str(folder),
+            int(reset_economy),
         ),
     )
 
@@ -89,7 +100,7 @@ def advance(conn, db, now=None):
         Path(info["backup_dir"]) / f"spy-before-s2-{info['start_at'][:10]}-{uuid4().hex}.sqlite3"
     )
     backup(db, target)
-    seasons.freeze(conn, now or moscow_now())
+    seasons.freeze(conn, now or moscow_now(), reset_economy=bool(info["reset_economy"]))
     conn.execute("UPDATE spy_season_transition SET backup_path=? WHERE id=2", (str(target),))
     return "frozen"
 

@@ -3,6 +3,7 @@ import json
 import math
 
 from ..slots import COOLDOWN_SECONDS, REEL, RULES_VERSION, multiplier
+from ..season_reset import economy_start
 from .base import RepositoryComponent, _datetime, _iso
 
 
@@ -25,13 +26,15 @@ class SlotsRepository(RepositoryComponent):
             "created_at": row["created_at"],
         }
 
-    def history(self, connection, user_id):
+    def history(self, connection, user_id, *, start=None):
+        # Bound the scan by the ten latest receipts even when they are all S1.
         return [
             self.present(row)
             for row in connection.execute(
                 "SELECT * FROM slot_spins WHERE user_id=? ORDER BY id DESC LIMIT 10",
                 (user_id,),
             )
+            if not start or row["created_at"] >= start
         ]
 
     def spin(
@@ -49,21 +52,26 @@ class SlotsRepository(RepositoryComponent):
         chat = connection.execute(
             "SELECT enabled FROM chat_state WHERE chat_id=?", (chat_id,)
         ).fetchone()
-        if not chat or not chat["enabled"]:
+        start = economy_start(connection)
+        if not chat or not chat["enabled"] or (start and _iso(now) < start):
             return {"ok": False, "status": "disabled"}
         previous = connection.execute(
             "SELECT * FROM slot_spins WHERE user_id=? AND operation_id=?",
             (user_id, operation_id),
         ).fetchone()
         if previous:
-            if previous["stake"] != stake or previous["chat_id"] != chat_id:
+            if (
+                previous["stake"] != stake
+                or previous["chat_id"] != chat_id
+                or (start and previous["created_at"] < start)
+            ):
                 return {"ok": False, "status": "conflict"}
             return {"ok": True, "status": "success", "spin": self.present(previous)}
         latest = connection.execute(
             "SELECT created_at FROM slot_spins WHERE user_id=? ORDER BY id DESC LIMIT 1",
             (user_id,),
         ).fetchone()
-        if latest:
+        if latest and (not start or latest["created_at"] >= start):
             remaining = (
                 COOLDOWN_SECONDS
                 - (now - _datetime(latest["created_at"])).total_seconds()

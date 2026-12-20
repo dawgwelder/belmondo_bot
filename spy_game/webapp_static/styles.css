@@ -91,6 +91,74 @@ h2 {
   color: var(--accent);
 }
 
+.insignia-defs { position: absolute; pointer-events: none; }
+.hero[data-legacy=gold], .insignia.gold { --metal: #ffda84; }
+.hero[data-legacy=silver], .insignia.silver { --metal: #d7e9fd; }
+.hero[data-legacy=bronze], .insignia.bronze { --metal: #ffaf7c; }
+.hero[data-legacy=veteran], .insignia.veteran { --metal: #97e3c2; }
+.insignia { color: var(--metal); display: block; width: 100%; aspect-ratio: 1; }
+.hero[data-legacy] {
+  --accent: var(--metal);
+  --text: #fff3d4;
+  --muted: #c9dcd4;
+  --line: #ffffff3d;
+  --surface: #0e2d26;
+  position: relative;
+  gap: 12px;
+  color: var(--text);
+  padding: 14px;
+  margin-bottom: 14px;
+  border: 1px solid var(--metal);
+  border-radius: 17px;
+  background:
+    repeating-linear-gradient(123deg, transparent 0 10px, #ffffff04 10px 11px),
+    radial-gradient(circle at 8% 30%, #2f5446, transparent 46%), #0b241e;
+}
+.hero[data-legacy]::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1px solid var(--metal);
+  border-radius: 13px;
+  pointer-events: none;
+  opacity: .24;
+}
+.hero[data-legacy] > div { min-width: 0; }
+.hero[data-legacy] .eyebrow { font-size: .62rem; letter-spacing: .13em; }
+#legacy-sign {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  flex: none;
+  width: clamp(48px, 16vw, 72px);
+  filter: drop-shadow(0 3px 4px #041712a6);
+}
+#legacy-caption {
+  font-size: .8rem;
+  letter-spacing: .01em;
+  margin: 4px 0 0;
+  color: var(--metal);
+}
+.legacy-badge {
+  display: inline-flex;
+  vertical-align: middle;
+  white-space: nowrap;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  border-radius: 7px;
+  background: #102c26;
+  color: #f7eed6;
+  padding: 2px 6px 2px 3px;
+  font: 650 .71rem/1.2 system-ui, sans-serif;
+}
+.legacy-badge .insignia { width: 23px; }
+#legacy-help, #career-note, #season-pause {
+  border-left: 2px solid var(--accent);
+  padding-left: 10px;
+}
+
 .refresh {
   margin-left: auto;
   flex: none;
@@ -605,6 +673,22 @@ details p { margin: 12px 0 0; }
 #week-bar::-webkit-progress-value { background: linear-gradient(90deg, #70cfaa, var(--accent)); border-radius: 4px; }
 #week-end { margin: 5px 0; font-size: .83rem; }
 #next-step { margin: 10px 0 0; }
+#week-contract {
+  padding-top: 12px;
+  margin-top: 14px;
+  border-top: 1px dashed var(--line);
+}
+#week-contract .card-heading { align-items: center; }
+#contract-tag { letter-spacing: .11em; margin: 0; }
+#contract-progress {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  font-size: .9rem;
+  white-space: nowrap;
+}
+#contract-title { font-size: 1rem; margin: 4px 0 2px; }
+#contract-description { color: #c8dcd4; line-height: 1.4; font-size: .86rem; }
+#week-contract.fulfilled { --accent: #9ee1bb; }
 #file, #previous-cases details { scroll-margin-top: calc(8px + var(--safe-top)); }
 #previous-cases details { margin-top: 12px; padding-top: 6px; border-top: 1px solid var(--line); }
 #previous-cases summary { padding-block: 10px; }
@@ -646,10 +730,17 @@ details p { margin: 12px 0 0; }
 .ledger th:first-child, .ledger td:first-child { padding-left: 0; text-align: left; }
 .ledger th { font-size: .76rem; font-weight: 600; }
 .ledger td:last-child { font-weight: 700; color: var(--accent); }
+.ledger-heading { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.ledger-heading th:first-child { padding-left: 6px; font-size: .86rem; }
+.ledger-heading td { white-space: nowrap; padding-right: 6px; }
 .entry + .entry { border-top: 1px solid var(--line); padding-top: 10px; }
 .entry small { display: block; margin: 4px 0; }
 #score-rule, #settling:empty { margin-bottom: 0; }
 @media (max-width: 420px) {
+  .hero[data-legacy] { gap: 8px; padding: 12px; }
+  .hero[data-legacy] h1 { font-size: clamp(1.11rem, 5.6vw, 1.46rem); }
+  .hero[data-legacy] .eyebrow { font-size: .57rem; letter-spacing: .08em; }
+  .hero[data-legacy] .identity, #legacy-caption { font-size: .75rem; }
   .inventory-row, .achievement-row { display: block; }
   .inventory-row .row-side, .achievement-row .row-side:not(:empty) { margin-top: 10px; }
   .inventory-row button, .achievement-row button { width: 100%; }

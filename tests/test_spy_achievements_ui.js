@@ -140,6 +140,35 @@ test("lost exchange reply survives reopening and chat switch; reloading is not a
   assert.notEqual(orders[2][0].operation_id, orders[0][0].operation_id);
 });
 
+test("a reset separates contact retries without losing the previous request or duplicating a purchase", async () => {
+  const chat = "aaaaaaaaaaaaaaaa";
+  const context = {can_mutate:true,chat_bound:true,network_enabled:true,chats:[{handle:chat,selected:true,title:"A"}]};
+  const firstKey = "spy-contact:" + chat, secondKey = "spy-contact:s2:" + chat;
+  const old = JSON.stringify({recipe_id:"trade",operation_id:"season-one"});
+  const fixture = {
+    storage:new Map([[firstKey,old]]),
+    state:{contacts:[{id:"trade",name:"Обмен",agent_costs:[],item_costs:[],reward:{name:"Агент",emoji:"A",amount:1}}],
+      season:{status:"active",economy_reset:false}},
+    confirm:()=>true,
+    exchange(){throw new Error("offline");}
+  };
+  const button = app => app.nodes.get("contact-list").children.at(-1).children[1].firstChild;
+  let app = setup(null,context,null,fixture);
+  await flush();
+  assert.match(button(app).textContent,/Повторить/);
+  fixture.state.season.economy_reset = true;
+  app = setup(null,context,null,fixture);
+  await flush();
+  assert.equal(button(app).textContent,"Обменять");
+  button(app).fire();
+  await flush();
+  assert.equal(fixture.storage.get(firstKey), old);
+  const order = JSON.parse(fixture.storage.get(secondKey));
+  assert.notEqual(order.operation_id,"season-one");
+  assert.deepEqual(JSON.parse(app.calls.at(-1).options.body),order);
+  assert.match(button(app).textContent,/Повторить/);
+});
+
 test("permanent practice starts with signed identity, no event and one request", async () => {
   const {nodes,calls,redirects} = setup(null, {chat_bound:true,network_enabled:false,can_mutate:true,active_event:false});
   await flush();

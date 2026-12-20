@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime
+from time_utils import moscow_now
+
 from ..models import (
     AgentCost,
     AgentHolding,
@@ -18,6 +20,7 @@ from ..models import (
     Reward,
 )
 from ..equipment import EQUIPMENT_EFFECTS
+from ..season_reset import economy_start
 from .equipment import EquipmentRepository
 from ..settings import AGENT_TYPES, ITEM_TYPES
 
@@ -176,12 +179,14 @@ class EconomyRepository(RepositoryComponent):
         chat_id: int,
         user_id: int,
         item_type: str,
+        now: datetime | None = None,
     ) -> EquipmentResult:
         chat = connection.execute(
             "SELECT enabled FROM chat_state WHERE chat_id = ?",
             (chat_id,),
         ).fetchone()
-        if chat is None or not chat["enabled"]:
+        start = economy_start(connection)
+        if chat is None or not chat["enabled"] or (start and _iso(now or moscow_now()) < start):
             return EquipmentResult(EquipmentStatus.DISABLED, item_type)
         item = ITEM_TYPES.get(item_type)
         if item is None or item.category.value != "equipment":
@@ -242,12 +247,14 @@ class EconomyRepository(RepositoryComponent):
         user_id: int,
         slot: int,
         expected_item_type: str,
+        now: datetime | None = None,
     ) -> EquipmentResult:
         chat = connection.execute(
             "SELECT enabled FROM chat_state WHERE chat_id = ?",
             (chat_id,),
         ).fetchone()
-        if chat is None or not chat["enabled"]:
+        start = economy_start(connection)
+        if chat is None or not chat["enabled"] or (start and _iso(now or moscow_now()) < start):
             return EquipmentResult(EquipmentStatus.DISABLED, slot=slot)
         if not 1 <= slot <= self.settings.equipment_slots:
             return EquipmentResult(EquipmentStatus.INVALID_SLOT, slot=slot)

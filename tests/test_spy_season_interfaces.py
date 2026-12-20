@@ -130,6 +130,8 @@ async def test_public_broadcast_private_answer_and_same_message_on_restart(conte
     announcement, post = context.bot.send_message.await_args_list
     assert announcement.kwargs["chat_id"] == post.kwargs["chat_id"] == CHAT_ID
     assert announcement.kwargs["text"] == expected
+    assert "сброшены" not in expected
+    assert "Контракт +4 · Новые связи" in post.kwargs["text"]
     assert announcement.kwargs.get("reply_markup") is None
     assert all(value not in post.kwargs["text"] for value in ("Итоги S1", "@bond", "Private name"))
     assert await post_state(context) == (122, 123, 0)
@@ -238,6 +240,19 @@ async def test_webapp_requires_bound_chat_and_cannot_override_user_or_award(cont
     assert fresh["case"]["week"] == 2 and fresh["case"]["explanation"] is None
     assert fresh["previous_cases"][0]["explanation"] == mine["case"]["explanation"]
     assert re.fullmatch(SPY_CALLBACK_PATTERN, "spy:title:1234567890123456_s1silver")
+    assert re.fullmatch(SPY_CALLBACK_PATTERN, "spy:title:1234567890123456_s1veteran")
+
+
+async def test_contract_alert_fits_all_weeks_and_stays_private(context):
+    for week in range(1, 7):
+        context.clock.now = START + (week - 1) * seasons.WEEK
+        query = await press(context, "spy:s2:mine")
+        notice = query.answer.await_args.args[0]
+        assert query.answer.await_args.kwargs["show_alert"]
+        assert len(notice.encode("utf-16-le")) // 2 <= 200
+        assert "0/200" in notice and "0/40" in notice and "Контракт 0/4" in notice
+        assert seasons.CONTRACTS[week][0] in notice and "Обмен" in notice
+    context.bot.send_message.assert_not_awaited()
 
 
 async def test_one_invocation_waits_for_announcement_before_sending_card(context):

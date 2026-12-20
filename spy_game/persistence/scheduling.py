@@ -14,7 +14,7 @@ from ..models import (
 )
 from ..director import DirectorDecision
 from ..intercept_puzzles import new_signal_id
-from ..seasons import paused, schedule, second_channel
+from ..seasons import active_week, paused, schedule, second_channel
 from . import delivery
 from .lifecycle import LifecycleRepository
 from .base import RepositoryComponent, RepositoryContext, _iso, _datetime
@@ -114,7 +114,16 @@ class SchedulingRepository(RepositoryComponent):
                 ),
             ).fetchall()
             s2 = bool(due_rows) and second_channel(connection, now)
+            launch = s2 and active_week(connection, now) == 1
             for row in due_rows:
+                # The launch note must precede ordinary event buttons as well
+                # as the weekly case, including on rejected or ambiguous sends.
+                if launch and not connection.execute(
+                    """SELECT 1 FROM season_posts WHERE chat_id=? AND week=1
+                       AND (announcement_id IS NOT NULL OR message_id IS NOT NULL)""",
+                    (row["chat_id"],),
+                ).fetchone():
+                    continue
                 skip_death = s2 and self._death_on_cooldown(
                     connection, row["chat_id"], now
                 )

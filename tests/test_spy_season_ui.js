@@ -47,7 +47,13 @@ function snapshot() {
     season:{
       status:"active", week:1, start_at:timestamp,end_at:timestamp,week_end:timestamp,settling_weeks:[],
       score:0,rank:null,weeks:[0,0,0,0,0,0],
-      progress:[{label:"Набор",points:1,limit:4,count:0},{label:"Дело недели",points:5,limit:1,count:0}],
+      progress:[
+        ["Обмен",3,3,"development"],["Повышение или 4-й обмен",5,1,"development"],
+        ["Набор",1,4,"events"],["Группа",2,2,"events"],["Погоня",2,2,"events"],
+        ["Разведка",1,5,"investigations"],["Дело недели",5,1,"investigations"],
+        ["Контракт недели",4,1,"contract"]
+      ].map(([label,points,limit,group])=>({label,points,limit,group,count:0})),
+      contract:{title:"Новые связи",description:"Обмен · Набор · Разведка",count:0,limit:3,completed:false},
       history:[],boards:{current:[],archive:[player],career:[{...player,total_agents:24}]},
       case:{week:1,title:"Ночной поезд",brief:"Выберите станцию.",clue:"Запад.",network_clue:null,
         unlock_at:timestamp,roles:{signal:false,noise:false},my_role:null,completed:0,
@@ -68,6 +74,10 @@ async function setup(state = snapshot(), route = "", remembered = "") {
   const doc = new Node("document");
   doc.getElementById = get;
   doc.createElement = tag => new Node(tag);
+  doc.createElementNS = (ns, tag) => {
+    assert.equal(ns,"http://www.w3.org/2000/svg");
+    return new Node(tag);
+  };
   doc.querySelectorAll = selector => elements.filter(el => {
     if (selector === "#network-tabs button") return el.dataset.target === "progression";
     if (selector.startsWith(".")) return el.classList.has(selector.slice(1));
@@ -149,7 +159,7 @@ test("archive, career, ties, sixth-week discard, capped and marginal credits are
   const state = snapshot();
   Object.assign(state.season,{week:6,score:100,rank:12,weeks:[12,20,20,20,28,10],
     history:["incorrect","limit","earned"].map((reason,i) =>
-      ({label:"Разведка",week:6,points:i === 2 ? 3 : 0,delta:i === 2 ? 1 : 0,created_at:timestamp,reason}))});
+      ({label:"Обмен",week:6,points:i === 2 ? 3 : 0,delta:i === 2 ? 1 : 0,created_at:timestamp,reason}))});
   state.season.boards.current=[{rank:10,score:102,name:"@a"},{rank:10,score:102,name:"@b"},
     {rank:12,score:100,name:"@sea",mine:true}];
   const {get,board} = await setup(state,"s2_archive");
@@ -165,11 +175,11 @@ test("archive, career, ties, sixth-week discard, capped and marginal credits are
   assert.match(text(get("score-history")), /Неверная версия.*Лимит недели.*За неделю \+3 · к итогу \+1/);
 });
 
-test("only frozen podiums carry seals, all twelve season achievements precede career entries",async()=>{
+test("only frozen podiums carry seals, all thirteen season achievements precede career entries",async()=>{
   const state = snapshot();
   state.season.boards.current = [{rank:1,name:"@sea",score:127,mine:true}];
   state.season.boards.archive[0].rank = 2;
-  const titles = ["s1gold","s1silver","s1bronze","s2bridge","s2case","s2decode","s2range",
+  const titles = ["s1gold","s1silver","s1bronze","s1veteran","s2bridge","s2case","s2decode","s2range",
     "s2steady","s2vote","s2gold","s2silver","s2bronze"];
   state.achievements.entries = ["director", ...titles].map(id => ({
     id, name:id, points:50, description:"Пример", is_new:false, unlocked:id==="s1silver",target:1, progress:0
@@ -184,10 +194,110 @@ test("only frozen podiums carry seals, all twelve season achievements precede ca
   board("current");
   assert.match(text(list),/🥇.*Печать S2 · место № 1/);
   const archive = get("achievement-list").children;
-  assert.equal(archive.length,15);
+  assert.equal(archive.length,16);
   assert.match(text(archive[2]), /🥈.*s1silver/);
   assert.match(text(archive.at(-1)),/director/);
-  assert.deepEqual(archive.slice(1,13).map(entry => entry.firstChild.children[1].firstChild.textContent), titles);
+  assert.deepEqual(archive.slice(1,14).map(entry => entry.firstChild.children[1].firstChild.textContent), titles);
+});
+
+test("four distinct S1 signs follow the profile and all rankings, independently of live rank and active title", async()=>{
+  const state = snapshot();
+  const marks = ["gold","silver","bronze","veteran"];
+  const entries = [null,...marks].map((legacy,i) => ({
+    ...state.season.boards.career[0],mine:i===2,legacy,rank:i+1,name:"Агент "+i,score:10-i
+  }));
+  for (const board in state.season.boards) state.season.boards[board] = entries;
+  state.achievements.title = "Серый кардинал";
+  const {get,board,requests} = await setup(state);
+  assert.equal(get("legacy-sign").hidden,true);
+  assert.equal(get("standard-seal").classList.has("hidden"),false);
+  for (const legacy of marks) {
+    state.season.legacy = legacy;
+    await get("refresh").fire();
+    assert.equal(get("profile-header").dataset.legacy,legacy);
+    assert.equal(get("standard-seal").classList.has("hidden"),true);
+    const ref = get("legacy-sign").firstChild.firstChild.attrs.href;
+    assert.equal(ref,"#first-" + legacy);
+    assert.equal(get(ref.slice(1)).tag,"symbol");
+    assert.match(get("legacy-caption").textContent,/Первый канал.*S1/);
+    assert.equal(get("identity").textContent,"@sea · Серый кардинал");
+  }
+  for (const name of ["current","career","archive"]) {
+    board(name);
+    const tags = get("leaderboard-list").children.map(card=>card.firstChild.children[1].firstChild.firstChild);
+    assert.equal(tags[0],undefined);
+    assert.deepEqual(tags.slice(1).map(text),["S1 · I","S1 · II","S1 · III","S1"]);
+    assert.deepEqual(tags.slice(1).map(node=>node.firstChild.firstChild.attrs.href),marks.map(m=>"#first-"+m));
+  }
+  get("legacy-sign").fire();
+  assert.equal(get("achievements").classList.has("active"),true);
+  assert.equal(get("legacy-help").hidden,false);
+  assert.ok(requests.every(r=>!r.opts.method));
+  state.season.legacy = "external.svg";
+  await get("refresh").fire();
+  assert.equal(get("legacy-sign").hidden,true);
+  assert.equal(get("legacy-sign").children.length,0);
+  assert.equal(get("profile-header").dataset.legacy,undefined);
+});
+
+test("weekly groups, contract progress and the last useful point of week six", async()=>{
+  const state = snapshot(), s = state.season;
+  Object.assign(s,{week:6,score:199,weeks:[39,40,40,40,40,39],case:null});
+  for (const lane of s.progress) lane.count = lane.limit;
+  s.progress[2].count--;
+  Object.assign(s.contract,{count:3,completed:true});
+  const {get} = await setup(state);
+  assert.equal(get("week-bar").max,40);
+  assert.equal(get("week-bar").value,39);
+  assert.match(get("season-total").textContent,/199 из 200/);
+  assert.match(get("score-rule").textContent,/ещё 1/);
+  assert.equal(get("contract-title").textContent,"Новые связи");
+  assert.equal(get("contract-progress").textContent,"3 / 3");
+  assert.match(get("contract-tag").textContent,/выполнен.*\+4/);
+  assert.deepEqual(get("weekly").children.filter(el=>el.className==="ledger-heading").map(text),
+    ["Развитие 14/14","События 11/12","Расследования 10/10","Контракт 4/4"]);
+  s.progress[2].count++;
+  s.weeks[5] = 40;
+  s.score = 200;
+  await get("refresh").fire();
+  assert.equal(get("week-points").textContent,"40 / 40");
+  assert.match(get("week-end").textContent,/200 из 200/);
+  assert.doesNotMatch(get("score-rule").textContent,/ещё/);
+  s.status = "closed";
+  await get("refresh").fire();
+  assert.equal(get("week-points").textContent,"200 / 200");
+});
+
+test("the transition explains an actual reset only, pauses spending and reopens the unfinished contract", async()=>{
+  const state = snapshot(), s = state.season;
+  Object.assign(s,{status:"scheduled",case:null,economy_reset:true});
+  state.prestige.costs.length = 0;
+  state.profile.reputation = 2;
+  state.inventory.items[0].category = "equipment";
+  state.inventory.items[0].exchangeable_amount = 1;
+  const {get,board} = await setup(state);
+  const controls = () => [get("prestige-button"),get("agency-button"),get("death-practice"),
+    get("inventory-list").firstChild.children[1].firstChild,get("contact-list").firstChild.children[1].firstChild];
+  assert.ok(controls().every(b=>b.disabled));
+  assert.match(text(get("next-step")), /экипировка обнулены.*титулы сохранены/);
+  assert.equal(get("week-contract").hidden,true);
+  s.status = "active";
+  await get("refresh").fire();
+  assert.ok(controls().every(b=>!b.disabled));
+  assert.equal(get("season-pause").hidden,true);
+  assert.equal(get("week-contract").hidden,false);
+  assert.equal(get("contract-progress").textContent,"0 / 3");
+  assert.match(get("contract-description").textContent,/Обмен · Набор · Разведка/);
+  assert.equal(get("career-note").hidden,false);
+  board("career");
+  assert.match(get("ranking-rule").textContent,/со второго сезона/);
+  Object.assign(s,{status:"scheduled",economy_reset:false});
+  await get("refresh").fire();
+  assert.doesNotMatch(text(get("next-step")), /обнулены/);
+  assert.ok(controls().every(b=>!b.disabled));
+  assert.equal(get("season-pause").hidden,true);
+  assert.equal(get("career-note").hidden,true);
+  assert.doesNotMatch(get("ranking-rule").textContent,/со второго сезона/);
 });
 
 test("a final vote needs an answer, and the closed epilogue keeps results read-only", async () => {

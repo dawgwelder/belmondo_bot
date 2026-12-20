@@ -3,6 +3,7 @@ import hashlib
 import re
 
 from ..slots import STAKES, rules_payload
+from ..season_reset import economy_start
 from .base import UseCases, moscow_now
 
 
@@ -10,10 +11,12 @@ class SlotsUseCases(UseCases):
     def state_from(self, connection, user_id, chat_id):
         # A browser can match an existing pending key locally without sending IDs.
         legacy_key = f"spy-slots:{user_id}:{chat_id}".encode()
+        start = economy_start(connection)
+        prefix = "spy-slots:s2:" if start else "spy-slots:v2:"
         return {
             **rules_payload(),
-            "storage_key": "spy-slots:v2:" + hashlib.sha256(legacy_key).hexdigest(),
-            "history": self.repository.slots.history(connection, user_id),
+            "storage_key": prefix + hashlib.sha256(legacy_key).hexdigest(),
+            "history": self.repository.slots.history(connection, user_id, start=start),
         }
 
     async def slot_state(self, user_id, chat_id):

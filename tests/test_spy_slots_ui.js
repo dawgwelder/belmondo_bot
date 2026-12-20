@@ -146,6 +146,28 @@ test("storage failure stops the request before any debit", async () => {
   assert.match(s.nodes.get("slot-result").textContent, /хранилищу/);
 });
 
+test("season pause blocks spins and changing economy key releases the old pending wager", async () => {
+  const app = setup({failResponse:true});
+  await app.controller.spin();
+  const old = app.state.slots.storage_key;
+  app.state.season = {status:"scheduled",economy_reset:true};
+  app.state.slots.storage_key = "spy-slots:s2:new-season";
+  await app.controller.restore(app.state.slots.storage_key);
+  app.controller.render();
+  assert.equal(app.controller.pending,null);
+  assert.equal(app.storage.has(old),true);
+  assert.equal(app.nodes.get("slot-spin").disabled,true);
+  assert.match(app.nodes.get("slot-access").textContent,/стартом/);
+  await app.controller.spin();
+  assert.equal(app.calls.length,1);
+  app.state.season.status = "active";
+  app.controller.render();
+  assert.equal(app.nodes.get("slot-spin").disabled,false);
+  await app.controller.spin();
+  assert.equal(app.calls.length,2);
+  assert.notEqual(app.calls[1].body.operation_id,app.calls[0].body.operation_id);
+});
+
 test("payout table shows per-symbol reel odds and the declared return", () => {
   const s = setup();
   const rows = s.nodes.get("slot-payouts").children.map((row) => row.textContent);

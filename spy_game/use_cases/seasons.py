@@ -124,6 +124,7 @@ class SeasonUseCases(UseCases):
                     ]
                 else:
                     data = season_cases.public_case(c, chat, week, current, start)
+                    data["contract"] = seasons.contract_brief(week)
                     data["deadline"] = start + seasons.WEEK
                     if week == 1 and not (prev and (prev["announcement_id"] or prev["message_id"])):
                         data["announcement"] = season_announcement.announcement(c, row)

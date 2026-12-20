@@ -14,6 +14,7 @@ from . import death_mission as engine
 from .death_mission_rewards import bonus_options, bonus_spec, payout, returned_stake
 from .models import Reward
 from .persistence.economy import EconomyRepository
+from .season_reset import economy_start
 from .settings import AGENT_TYPES
 
 
@@ -50,7 +51,7 @@ class DeathMissionRepository:
     @staticmethod
     def row(connection, *, token_hash=None, run_id=None):
         return connection.execute(
-            "SELECT r.*, e.chat_id, e.message_id, e.status AS event_status, "
+            "SELECT r.*, e.chat_id, e.message_id, e.season_id, e.status AS event_status, "
             "e.expires_at AS event_expires_at FROM death_mission_runs r "
             "JOIN game_events e ON e.id = r.event_id WHERE " + ("r.token_hash = ?" if token_hash else "r.id = ?"),
             (token_hash or run_id,),
@@ -77,9 +78,12 @@ class DeathMissionRepository:
     def tactics(connection, user_id):
         counts = dict(
             connection.execute(
-                "SELECT achievement, COUNT(*) FROM death_mission_achievements "
-                "WHERE user_id = ? GROUP BY achievement",
-                (user_id,),
+                """SELECT a.achievement, COUNT(*) FROM death_mission_achievements a
+                   JOIN death_mission_runs r ON r.id=a.run_id
+                   JOIN game_events e ON e.id=r.event_id
+                   WHERE a.user_id=? AND (? IS NULL OR e.season_id=2)
+                   GROUP BY a.achievement""",
+                (user_id, economy_start(connection)),
             ).fetchall()
         )
         unlocked = ["balanced"]
@@ -276,6 +280,9 @@ class DeathMissionRepository:
         row = self.row(connection, token_hash=token_hash)
         if row is None:
             return self.view(connection, None)
+        if row["season_id"] != 2 and economy_start(connection):
+            # A cached arm/commit response may predate the final S1 status.
+            return self.view(connection, row, "ALREADY_FINISHED")
         if not self.available(connection, row):
             return self.view(connection, self.refresh(connection, row, now), "DISABLED")
         request_hash = hashlib.sha256(dump([action, revision, choice]).encode()).hexdigest()

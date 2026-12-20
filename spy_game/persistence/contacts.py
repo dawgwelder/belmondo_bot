@@ -12,6 +12,7 @@ from ..models import (
     NpcResult,
     NpcStatus,
 )
+from ..season_reset import economy_start
 from .economy import EconomyRepository
 from .lifecycle import LifecycleRepository
 from .base import RepositoryComponent, RepositoryContext, _iso
@@ -297,7 +298,9 @@ class ContactsRepository(RepositoryComponent):
             "SELECT enabled FROM chat_state WHERE chat_id = ?",
             (chat_id,),
         ).fetchone()
-        if chat is None or not chat["enabled"]:
+        now_value = _iso(now)
+        start = economy_start(connection)
+        if chat is None or not chat["enabled"] or (start and now_value < start):
             return ContactExchangeResult(
                 NpcStatus.DISABLED,
                 operation_id,
@@ -307,13 +310,16 @@ class ContactsRepository(RepositoryComponent):
         idempotency_key = f"contact:{user_id}:{operation_id}"
         existing = connection.execute(
             """
-            SELECT recipe_id, metadata_json
+            SELECT recipe_id, metadata_json, created_at
             FROM economy_history
             WHERE idempotency_key = ?
             """,
             (idempotency_key,),
         ).fetchone()
         if existing is not None:
+            if start and existing["created_at"] < start:
+                # The S1 receipt is historical. Never repeat its purchase in S2.
+                return ContactExchangeResult(NpcStatus.DISABLED, operation_id, recipe_id)
             if existing["recipe_id"] != recipe_id:
                 return ContactExchangeResult(
                     NpcStatus.INVALID_RECIPE,
@@ -337,7 +343,6 @@ class ContactsRepository(RepositoryComponent):
                 required_items=recipe.item_costs,
             )
 
-        now_value = _iso(now)
         self.economy.ensure_user(connection, user_id, username, display_name, now_value)
         if not self.economy.has_costs(connection, user_id, recipe.agent_costs) or not (
             self.economy.has_item_costs(connection, user_id, recipe.item_costs)

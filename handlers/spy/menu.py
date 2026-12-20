@@ -9,7 +9,7 @@ from spy_game.models import Profile
 from spy_game.service import SpyGameService
 from time_utils import MOSCOW
 from .context import _service
-from .formatting import _display_name
+from .formatting import _display_name, legacy_insignia
 from .menu_views import _menu_keyboard, build_menu_blocks
 from .transport import _send_temporary_rich
 
@@ -47,7 +47,12 @@ async def _send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if achievements["title"]:
         archive_line += f"\nТитул: {achievements['title']}"
     if season:
-        archive_line += f"\n📡 Второй канал · сезон 2 · {season['score']}/160"
+        if badge := legacy_insignia(achievements):
+            archive_line += f"\n{badge}"
+        if season["status"] == "scheduled":
+            archive_line += "\n📡 Второй канал · старт в 00:00 МСК"
+        else:
+            archive_line += f"\n📡 Второй канал · сезон 2 · {season['score']}/200"
     blocks.append({"type": "paragraph", "text": archive_line})
     await _send_temporary_rich(
         context,

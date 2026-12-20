@@ -7,6 +7,22 @@ from spy_game.models import AgentCost
 from spy_game.settings import AGENT_TYPES, ITEM_TYPES
 
 
+LEGACY_MARKS = {
+    "gold": "🟡 S1 · I",
+    "silver": "⚪ S1 · II",
+    "bronze": "🟠 S1 · III",
+    "veteran": "📻 S1",
+}
+
+
+def legacy_insignia(achievements):
+    earned = {a["id"] for a in achievements["entries"] if a["unlocked"]}
+    for kind, mark in LEGACY_MARKS.items():
+        if f"s1{kind}" in earned:
+            return f"{mark} · Первый канал"
+    return ""
+
+
 def _display_name(user) -> str:
     return user.full_name or (f"@{user.username}" if user.username else str(user.id))
 

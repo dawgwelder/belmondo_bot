@@ -7,6 +7,7 @@ from datetime import timedelta
 
 from . import death_mission as engine
 from .death_mission_repository import DeathMissionRun, TERMINAL, dump, iso
+from .season_reset import economy_start
 
 
 class DeathMissionPractice:
@@ -69,7 +70,8 @@ class DeathMissionPractice:
         return DeathMissionRun(payload)
 
     def start(self, connection, *, user_id, chat_id, username, display_name, token_hash, now):
-        if not self.missions.available(connection, {"chat_id": chat_id}):
+        start = economy_start(connection)
+        if (start and iso(now) < start) or not self.missions.available(connection, {"chat_id": chat_id}):
             return DeathMissionRun(dict(game_type="death_operation", status="disabled"))
         self.missions.economy.ensure_user(connection, user_id, username, display_name, iso(now))
         row = connection.execute(
@@ -106,6 +108,10 @@ class DeathMissionPractice:
             return self.view(None)
         if not self.missions.available(connection, row):
             return self.view(row, "DISABLED")
+        # A saved move from before the handover may still show an active run.
+        if row["status"] == "timed_out" and (start := economy_start(connection)):
+            if row["expires_at"] <= start:
+                return self.view(row, "ALREADY_FINISHED")
         request_hash = hashlib.sha256(dump([action, revision, choice]).encode()).hexdigest()
         previous = connection.execute(
             "SELECT * FROM death_mission_practice_actions WHERE run_id=? AND operation_id=?", (row["id"], operation_id)

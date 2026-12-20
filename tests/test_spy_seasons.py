@@ -44,7 +44,7 @@ async def game(tmp_path):
 
 async def medals(game, uid):
     archive = await game.get_achievements(uid)
-    assert archive["total"] == 48
+    assert archive["total"] == 49
     return {
         entry["id"]
         for entry in archive["entries"]
@@ -54,7 +54,9 @@ async def medals(game, uid):
 
 async def test_s1_fixed_podium_titles_and_scheduled_pause(game):
     for uid, expected in enumerate([{"s1gold"}, {"s1silver"}, {"s1bronze"}, set()], 1):
-        assert await medals(game, uid) == expected
+        assert await medals(game, uid) == expected | {"s1veteran"}
+        expected_badge = ("gold", "silver", "bronze", "veteran")[uid - 1]
+        assert (await game.season.view(uid, now=START))["legacy"] == expected_badge
     assert (await game.get_achievements(1))["title_id"] == "first"
     assert not await game.select_achievement_title(4, "s1gold")
     assert await game.select_achievement_title(1, "s1gold")
@@ -71,7 +73,9 @@ async def test_s1_fixed_podium_titles_and_scheduled_pause(game):
     assert updated["boards"]["career"][0]["total_agents"] == 100
     with pytest.raises(sqlite3.IntegrityError, match="frozen"):
         await game.database.transaction(lambda c: c.execute("DELETE FROM season_standings"))
-    assert await medals(game, 4) == set()
+    assert await medals(game, 4) == {"s1veteran"}
+    assert await game.select_achievement_title(4, "s1veteran")
+    assert (await game.get_achievements(4))["title"] == "Ветеран сети"
 
 
 def history(
@@ -118,12 +122,13 @@ async def test_global_caps_and_exactly_once_per_automatic_published_outcome(game
 
     await game.database.transaction(results)
     data = await game.season.view(1, now=START)
-    assert data["score"] == 27 and data["rank"] == 1
-    assert data["weeks"] == [27, 0, 0, 0, 0, 0]
-    assert [p["count"] for p in data["progress"]] == [4, 4, 3, 3, 0]
+    assert data["score"] == 16 and data["rank"] == 1
+    assert data["weeks"] == [16, 0, 0, 0, 0, 0]
+    assert [p["count"] for p in data["progress"]] == [0, 0, 4, 2, 2, 4, 0, 0]
+    assert data["contract"]["count"] == 2 and not data["contract"]["completed"]
     assert len(data["history"]) == 19
-    assert sum(entry["reason"] == "limit" for entry in data["history"]) == 5
-    assert await medals(game, 1) == {"s1gold", "s2range"}
+    assert sum(entry["reason"] == "limit" for entry in data["history"]) == 7
+    assert await medals(game, 1) == {"s1gold", "s1veteran", "s2range"}
     await game.database.transaction(
         lambda c: c.execute("INSERT INTO season_pending SELECT id FROM game_events")
     )
@@ -160,7 +165,7 @@ async def test_personal_cases_two_chats_resume_and_achievements(game):
     data = await game.season.view(1, CHAT_ID, now=START)
     assert data["case"]["network_clue"] is None
     assert await action(game, 2, START, "role", "noise") == "ok"
-    assert await medals(game, 2) == {"s1silver", "s2bridge"}
+    assert await medals(game, 2) == {"s1silver", "s1veteran", "s2bridge"}
     for week in range(1, 7):
         when = START + (week - 1) * seasons.WEEK + timedelta(days=int(week > 1))
         data = await game.season.view(1, CHAT_ID, now=when)
@@ -178,6 +183,7 @@ async def test_personal_cases_two_chats_resume_and_achievements(game):
     assert await action(game, 1, when, "vote", "rescue") == "already_voted"
     assert await medals(game, 1) == {
         "s1gold",
+        "s1veteran",
         "s2bridge",
         "s2case",
         "s2decode",
@@ -210,11 +216,14 @@ async def test_tied_podium_partial_delta_and_late_message_before_freeze(game):
                 history(
                     c, f"{uid}-{i}", "chase", "rewarded", uid=uid, when=START + i * seasons.WEEK
                 )
+            # Week six starts with one point. The late chase adds two but only
+            # improves the best-five total by one.
+            history(c, f"last{uid}", "recruitment", "won", uid=uid, when=END - timedelta(minutes=1))
             history(
                 c,
                 f"late{uid}",
-                "find_mole",
-                "won",
+                "chase",
+                "rewarded",
                 uid=uid,
                 when=END - timedelta(seconds=1),
                 message=None,
@@ -234,7 +243,7 @@ async def test_tied_podium_partial_delta_and_late_message_before_freeze(game):
     assert "s2gold" in await medals(game, 1)
     assert "s2gold" in await medals(game, 2)
     assert "s2bronze" in await medals(game, 3)
-    assert not await medals(game, 4)
+    assert await medals(game, 4) == {"s1veteran"}
     assert not await game.database.transaction(lambda c: seasons.close_if_due(c, END))
 
 
@@ -336,7 +345,7 @@ async def test_upgrade_v25_preserves_active_operation_and_counts_only_new_week(
         data = await game.season.view(1, now=START)
         top = data["boards"]["archive"][0]
         assert top["rare_agents"] == 17 and top["total_agents"] > 17
-        assert data["score"] == 0 and await medals(game, 1) == {"s1gold"}
+        assert data["score"] == 0 and await medals(game, 1) == {"s1gold", "s1veteran"}
         event = await game.database.transaction(
             lambda c: game.repository.scheduling._insert_event(
                 c, CHAT_ID, START, event_type="recruitment", manual=False

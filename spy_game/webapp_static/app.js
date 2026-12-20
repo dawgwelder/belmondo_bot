@@ -151,13 +151,15 @@
     return costs.every(cost => available(cost) >= cost.amount);
   }
 
-  function row(icon, title, meta, side, modifier) {
+  function row(icon, title, meta, side, modifier, insignia) {
     const wrapper = element("article", "list-row");
     if (modifier) wrapper.classList.add(modifier);
     const main = element("div", "row-main");
     main.append(element("span", "row-icon", icon));
     const labels = element("div", "row-copy");
-    labels.append(element("span", "row-title", title));
+    const name = element("span", "row-title", title);
+    if (insignia) name.append(insignia);
+    labels.append(name);
     labels.append(element("span", "row-meta", meta));
     main.append(labels);
     wrapper.append(main);
@@ -263,8 +265,8 @@
     renderChatSwitcher(context.chats || []);
 
     const prestigeReady = renderCosts($("prestige-costs"), state.prestige.costs);
-    $("prestige-button").disabled = !context.can_mutate || !prestigeReady;
-    if ($("death-practice")) $("death-practice").disabled = !context.can_mutate;
+    $("prestige-button").disabled = !economyAvailable() || !prestigeReady;
+    if ($("death-practice")) $("death-practice").disabled = !economyAvailable();
 
     const agency = state.agency;
     $("agency-title").textContent = agency.at_cap
@@ -274,8 +276,12 @@
       ? `Постоянный бонус редкого результата: +${agency.rare_bonus_percent}%.`
       : `Репутация ${profile.reputation}/${agency.required_reputation}. После учреждения спишутся указанные агенты, а репутация сбросится до нуля.`;
     const agencyReady = renderCosts($("agency-costs"), agency.costs);
-    $("agency-button").disabled = !context.can_mutate || agency.at_cap || !agencyReady ||
+    $("agency-button").disabled = !economyAvailable() || agency.at_cap || !agencyReady ||
       profile.reputation < agency.required_reputation;
+  }
+
+  function economyAvailable() {
+    return state.context.can_mutate && !(state.season?.economy_reset && state.season.status === "scheduled");
   }
 
   function renderAgents() {
@@ -312,7 +318,7 @@
               slot: active.slot, expected_item_type: item.id,
             }, "Предмет снят."))
           : actionButton("Надеть", () => mutate("equipment/equip", { item_type: item.id }, "Предмет экипирован."));
-        side.disabled = !state.context.can_mutate;
+        side.disabled = !economyAvailable();
       }
       const uses = item.uses_remaining ?? item.max_uses;
       const meta = [
@@ -383,7 +389,8 @@
       return;
     }
     const chat = selectedChat();
-    const key = `spy-contact:${chat}`;
+    // A pending S1 request can only be replayed against the same economy.
+    const key = state.season?.economy_reset ? `spy-contact:s2:${chat}` : `spy-contact:${chat}`;
     let pending;
     try {
       pending = chat && JSON.parse(window.localStorage.getItem(key) || "null");
@@ -395,7 +402,7 @@
     state.contacts.forEach((contact) => {
       const retry = pending?.recipe_id === contact.id;
       const {ready, lines} = requirements(contact);
-      const disabled = !state.context.can_mutate || !chat || (!retry && (!!pending || !ready));
+      const disabled = !economyAvailable() || !chat || (!retry && (!!pending || !ready));
       if ($("available-only").checked && disabled && !retry) return;
       const costs = [...contact.agent_costs, ...contact.item_costs]
         .map((cost) => `${cost.emoji} ${cost.name} ×${cost.amount}`);
@@ -590,7 +597,7 @@
       showNotice(error.message, true);
     } finally {
       mutationInFlight = false;
-      $("death-practice").disabled = !state?.context.can_mutate;
+      $("death-practice").disabled = !economyAvailable();
     }
   });
 

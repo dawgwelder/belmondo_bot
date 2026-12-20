@@ -22,6 +22,7 @@
     async restore(key) {
       // Match only the current account and chat. Never send a legacy key to the server.
       this.storageBlocked = false;
+      if (key.startsWith("spy-slots:s2:")) return;
       try {
         const storage = window.localStorage;
         if (storage.getItem(key)) return;
@@ -84,8 +85,10 @@
         }
       }
       const balance = state.agents.find((agent) => agent.id === "informant")?.amount || 0;
+      const paused = state.season?.status === "scheduled" && state.season.economy_reset;
       this.$("slot-balance").textContent = `Доступно осведомителей: ${balance}`;
-      this.$("slot-access").textContent = state.context.can_mutate
+      this.$("slot-access").textContent = paused ? "Вращения откроются со стартом второго сезона."
+        : state.context.can_mutate
         ? "Игра доступна в любой момент, даже во время операции в чате."
         : "Для игры откройте приложение через /spy в группе с включённой разведсетью.";
       const stakes = this.$("slot-stakes");
@@ -96,12 +99,12 @@
         button.className = "small-button";
         button.textContent = `×${stake}`;
         button.setAttribute("aria-pressed", String(stake === (this.pending?.stake || this.selectedStake)));
-        button.disabled = this.busy || !!this.pending;
+        button.disabled = paused || this.busy || !!this.pending;
         button.addEventListener("click", () => { this.selectedStake = stake; this.render(); });
         stakes.append(button);
       });
       const button = this.$("slot-spin");
-      button.disabled = this.storageBlocked || this.busy || !state.context.can_mutate || (!this.pending && balance < this.selectedStake);
+      button.disabled = paused || this.storageBlocked || this.busy || !state.context.can_mutate || (!this.pending && balance < this.selectedStake);
       button.textContent = this.busy ? "Вращение…" : this.pending
         ? "Повторить запрос вращения" : `Крутить · ставка ×${this.selectedStake}`;
       if (!this.busy && this.pending) this.text(this.pendingMessage || "Ответ не получен. Повторите запрос: завершённое вращение не спишет ставку снова.");
@@ -134,7 +137,8 @@
 
     async spin() {
       const state = this.getState();
-      if (!state?.slots || this.storageBlocked || this.busy || !state.context.can_mutate || !this.beginMutation()) return;
+      if (!state?.slots || (state.season?.status === "scheduled" && state.season.economy_reset) || this.storageBlocked || this.busy ||
+          !state.context.can_mutate || !this.beginMutation()) return;
       this.busy = true;
       let animation;
       let requestTimeout;

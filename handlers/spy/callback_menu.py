@@ -7,6 +7,7 @@ from telegram.ext import ContextTypes
 from spy_game import death_mission_ui
 from time_utils import MOSCOW
 from .context import _service
+from .formatting import legacy_insignia
 from .menu import _profile_for_update, _send_menu
 from .menu_views import (
     _contact_keyboard,
@@ -65,6 +66,9 @@ async def handle_menu(
         )
         if achievements["title"]:
             fallback += f"\nТитул: {achievements['title']}"
+        if badge := legacy_insignia(achievements):
+            blocks.append({"type": "paragraph", "text": badge})
+            fallback += f"\n{badge}"
         fallback += f"\nЗаслуги: {achievements['unlocked']}/{achievements['total']} · Новые: {achievements['new_count']}"
     elif value == "agents":
         await _profile_for_update(update, service)

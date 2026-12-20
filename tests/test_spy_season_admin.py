@@ -165,13 +165,14 @@ async def test_failure_after_verified_backup_rolls_back_archive_and_medals(
     assert run(path, "drain", "--start", START) == 0
     real_freeze = admin.seasons.freeze
 
-    def interrupt(c, now):
-        assert real_freeze(c, now)
+    def interrupt(c, now, *, reset_economy):
+        assert reset_economy
+        assert real_freeze(c, now, reset_economy=reset_economy)
         raise sqlite3.OperationalError("simulated failure")
 
     monkeypatch.setattr(admin.seasons, "freeze", interrupt)
     backup = tmp_path / "before"
-    assert run(path, "freeze", "--start", START, "--backup", backup) == 1
+    assert run(path, "freeze", "--start", START, "--backup", backup, "--reset-economy") == 1
     assert backup.exists()
     assert conn.execute("SELECT frozen_at FROM spy_seasons").fetchone()[0] is None
     assert conn.execute("SELECT COUNT(*) FROM season_standings").fetchone()[0] == 0

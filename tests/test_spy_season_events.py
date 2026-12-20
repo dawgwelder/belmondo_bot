@@ -264,7 +264,7 @@ async def test_failed_html5_publication_pins_real_text_puzzle_and_personal_error
     assert (
         await service.answer_intercept(**correct, **player(3))
     ).status is InterceptStatus.CORRECT
-    assert await rows(service, "SELECT user_id,points FROM season_scores") == [(3, 3)]
+    assert await rows(service, "SELECT user_id,points FROM season_scores") == [(3, 1)]
     assert await rows(
         service, "SELECT outcome FROM event_history WHERE user_id IS NOT NULL ORDER BY id"
     ) == [
@@ -296,7 +296,7 @@ async def test_html5_only_accepts_game_attempts_and_keeps_first_button(service):
     assert (
         await service.finish_intercept_game(run.launch_token, run.targets, now=NOW)
     ).status is InterceptGameStatus.WON
-    assert await rows(service, "SELECT user_id,points FROM season_scores") == [(1, 3)]
+    assert await rows(service, "SELECT user_id,points FROM season_scores") == [(1, 1)]
     for kind, label in (
         ("dead_drop", "3 цифры · до 5 мин"),
         ("death_operation", "Оценить риск · без списания"),
@@ -307,7 +307,29 @@ async def test_html5_only_accepts_game_attempts_and_keeps_first_button(service):
 
 
 @pytest.mark.asyncio
+async def test_launch_note_receipt_precedes_ordinary_automatic_buttons(service):
+    async def due():
+        return (
+            await service.database.transaction(
+                lambda c: service.repository.prepare_tick(
+                    c, {CHAT_ID: 3}, frozenset({CHAT_ID}), NOW
+                ),
+                immediate=True,
+            )
+        ).due
+
+    assert not await due()
+    assert await service.season.claim_post(CHAT_ID, 1, None, now=NOW)
+    assert not await due()
+    await service.season.save_announcement(CHAT_ID, 51)
+    assert (await due())[0].chat_id == CHAT_ID
+
+
+@pytest.mark.asyncio
 async def test_death_cap_uses_attachment_time_before_director_and_excludes_manual(service):
+    assert await service.season.claim_post(CHAT_ID, 1, None, now=NOW)
+    await service.season.save_announcement(CHAT_ID, 51)
+
     async def choices(now):
         prepared = await service.database.transaction(
             lambda c: service.repository.prepare_tick(c, {CHAT_ID: 3}, frozenset({CHAT_ID}), now),
