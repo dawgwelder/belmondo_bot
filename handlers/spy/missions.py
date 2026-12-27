@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from telegram import CallbackGame, InlineKeyboardButton, InlineKeyboardMarkup
 from config import logger
-from telegram.error import BadRequest
 from spy_game import death_mission_ui
+from spy_game.telegram_messages import answer_callback, clear_stale_keyboard, retry_edit
 from .context import _service
 from .formatting import _display_name
 
@@ -24,7 +24,7 @@ async def _death_mission_callback_locked(update, context, category, value):
     )
     service = _service(context)
     if query.message is None:
-        await query.answer("Откройте сообщение операции в группе.", show_alert=True)
+        await answer_callback(query, "Откройте сообщение операции в группе.", show_alert=True)
         return
     message_id = query.message.message_id
     nav = None
@@ -41,10 +41,11 @@ async def _death_mission_callback_locked(update, context, category, value):
                 text_event_id=value,
             )
             if result.status == "not_found":
-                await query.answer("Это сообщение другой операции.", show_alert=True)
+                await answer_callback(query, "Это сообщение другой операции.", show_alert=True)
                 return
             if not result.run_id:
-                await query.answer(
+                await answer_callback(
+                    query,
                     "Операция уже занята или недоступна.", show_alert=True
                 )
                 return
@@ -67,17 +68,18 @@ async def _death_mission_callback_locked(update, context, category, value):
                     choice=choice,
                 )
                 if result.status == "forbidden":
-                    await query.answer("Это операция другого агента.", show_alert=True)
+                    await answer_callback(query, "Это операция другого агента.", show_alert=True)
                     return
                 if result.payload.get("error"):
-                    await query.answer(
+                    await answer_callback(
+                        query,
                         death_mission_ui.ERRORS.get(
                             result.payload["error"], "Действие недоступно."
                         ),
                         show_alert=True,
                     )
                 else:
-                    await query.answer()
+                    await answer_callback(query)
 
         # Read the latest revision, including after an idempotent retry.
         def current(connection):
@@ -98,15 +100,16 @@ async def _death_mission_callback_locked(update, context, category, value):
 
         latest = await service.database.transaction(current, immediate=True)
         if latest is None:
-            await query.answer("Это операция другого агента.", show_alert=True)
+            await answer_callback(query, "Это операция другого агента.", show_alert=True)
             return
         payload, event_id = latest
         if nav and revision != payload["revision"]:
-            await query.answer(death_mission_ui.ERRORS["STALE_REVISION"], show_alert=True)
+            await answer_callback(query, death_mission_ui.ERRORS["STALE_REVISION"], show_alert=True)
             nav = None
         elif category == "deathmenu" or nav:
-            await query.answer()
+            await answer_callback(query)
         if payload["status"] in death_mission_ui.TERMINAL:
+            await clear_stale_keyboard(service, update, event_id)
             return
         if nav == "askextract" and not payload["mission"].get("checkpoint"):
             return
@@ -123,11 +126,7 @@ async def _death_mission_callback_locked(update, context, category, value):
                     *(markup.inline_keyboard if markup else []),
                 ]
             )
-        try:
-            await query.edit_message_text(text=copy, reply_markup=markup)
-        except BadRequest as error:
-            if "message is not modified" not in str(error).lower():
-                raise
+        await retry_edit(query.edit_message_text, text=copy, reply_markup=markup)
         if category == "deathmenu" and payload["status"] == "preview":
             logger.info("spy_death_funnel stage=display transport=telegram event_id=%s", event_id)
             try:
@@ -135,10 +134,11 @@ async def _death_mission_callback_locked(update, context, category, value):
             except Exception:
                 logger.warning("spy_game: could not record Telegram preview event_id=%s", event_id)
     except (ValueError, TypeError):
-        await query.answer("Некорректное действие операции.", show_alert=True)
+        await answer_callback(query, "Некорректное действие операции.", show_alert=True)
     except Exception:
         logger.exception("death mission callback failed")
-        await query.answer(
+        await answer_callback(
+            query,
             "Не удалось получить ответ. Откройте операцию повторно: состояние сохранено на сервере.",
             show_alert=True,
         )

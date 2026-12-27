@@ -7,14 +7,17 @@ import re
 import secrets
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity, Update
+from telegram.error import BadRequest, Forbidden
 from telegram.ext import ContextTypes
 
 import const
 from config import get_client, logger
 from guards import ensure_master_in_chat_for_ai, pause
+from handlers.spy.context import _event_lock
 from spy_game.models import DuelWager, DuelWagerStatus
 from spy_game.service import SpyGameService
 from spy_game.settings import AGENT_TYPES
+from spy_game.telegram_messages import answer_callback, edit_retry_delay
 from state import ensure_chat_state, remember_chat_user
 from telegram_utils import parse_stream
 
@@ -423,21 +426,42 @@ def _settlement_text(result: DuelWager) -> str:
     }.get(result.resolution, "Дуэль завершена. Ставки возвращены.")
 
 
-async def _answer_committed(query, text: str) -> None:
-    # A stale callback must not prevent the independently committed game update.
-    try:
-        await query.answer(text)
-    except Exception as exc:
-        logger.warning("duel: callback acknowledgement failed (%s)", type(exc).__name__)
+async def edit_duel_card(context, duel_id, query=None, *, verdict=None, due=False):
+    service = _spy_service(context)
+    async with _event_lock(context, f"duel:{duel_id}"):
+        wager = await service.duels.card(duel_id, due=due)
+        if not wager:
+            return
+        keyboard = None
+        if wager.status is DuelWagerStatus.CHOOSING:
+            text = _round_text(_duel_data_from_wager(wager))
+            keyboard = _actions_keyboard(duel_id)
+        elif wager.status in {DuelWagerStatus.WON, DuelWagerStatus.REFUNDED}:
+            text = verdict or _settlement_text(wager)
+        else:
+            return
+        delay = None
+        try:
+            if query is not None and query.message.message_id == wager.message_id:
+                edit = query.edit_message_text(text, reply_markup=keyboard)
+            else:
+                edit = context.bot.edit_message_text(
+                    chat_id=wager.chat_id, message_id=wager.message_id, text=text, reply_markup=keyboard
+                )
+            await asyncio.wait_for(edit, timeout=10)
+        except (BadRequest, Forbidden) as error:
+            if "message is not modified" not in str(error).lower():
+                logger.warning("duel: card unavailable duel=%s", duel_id)
+        except Exception as error:
+            delay = edit_retry_delay(error)
+            logger.warning("duel: card retry duel=%s error=%s", duel_id, type(error).__name__)
+        await service.duels.finish_card(wager, delay)
 
 
 async def _finish_wager_callback(context, query, result: DuelWager) -> None:
     _release_duel(context, result.duel_id)
-    await _answer_committed(query, "Дуэль завершена.")
-    try:
-        await query.edit_message_text(_settlement_text(result))
-    except Exception:
-        logger.exception("duel: failed to publish result duel=%s", result.duel_id)
+    await answer_callback(query, "Дуэль завершена.")
+    await edit_duel_card(context, result.duel_id, query)
 
 
 async def duel_accept_timeout(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -464,14 +488,8 @@ async def _expire_duel(context, expected_status: str) -> None:
         return
     if duels.get(duel_id) is not duel_data:
         return
-    text = _settlement_text(result)
     duels.pop(duel_id, None)
-    try:
-        await context.bot.edit_message_text(
-            chat_id=data["chat_id"], message_id=data["message_id"], text=text,
-        )
-    except Exception:
-        logger.exception("duel: failed to edit expired duel=%s", duel_id)
+    await edit_duel_card(context, duel_id)
 
 
 @pause
@@ -760,7 +778,9 @@ async def duel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             )
             return
         if wager.status in {DuelWagerStatus.WON, DuelWagerStatus.REFUNDED}:
-            await query.answer("Эта ставочная дуэль уже рассчитана.", show_alert=True)
+            await answer_callback(query, "Эта ставочная дуэль уже рассчитана.", show_alert=True)
+            if getattr(query.message, "reply_markup", None):
+                await edit_duel_card(context, duel_id, query)
             return
         duel_data = _restore_wager(context, wager)
 
@@ -825,10 +845,8 @@ async def duel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             await query.answer("Вызов уже недоступен.", show_alert=True)
             return
         duel_data = _restore_wager(context, result)
-        await _answer_committed(query, "Дуэль начинается.")
-        await query.edit_message_text(
-            _round_text(duel_data), reply_markup=_actions_keyboard(duel_id)
-        )
+        await answer_callback(query, "Дуэль начинается.")
+        await edit_duel_card(context, duel_id, query)
         return
 
     if action == "forfeit":
@@ -884,18 +902,17 @@ async def duel_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     duel_data = _duel_data_from_wager(wager_result)
     duel_data["timeout_job_name"] = timeout_job_name
     duels[duel_id] = duel_data
-    await _answer_committed(query, f"Ход «{_ACTIONS[action_key][0]}» принят.")
+    await answer_callback(query, f"Ход «{_ACTIONS[action_key][0]}» принят.")
 
     if wager_result.status is DuelWagerStatus.CHOOSING:
-        await query.edit_message_text(
-            _round_text(duel_data), reply_markup=_actions_keyboard(duel_id)
-        )
+        await edit_duel_card(context, duel_id, query)
         return
 
     duel_data["status"] = "judging"
     try:
-        await query.edit_message_text(
-            _round_text(duel_data) + "\n\nГейм-мастер выносит вердикт..."
+        await asyncio.wait_for(
+            query.edit_message_text(_round_text(duel_data) + "\n\nГейм-мастер выносит вердикт..."),
+            timeout=5,
         )
     except Exception:
         logger.exception("duel: failed to announce judgement %s", duel_id)
@@ -923,7 +940,7 @@ async def _publish_duel_verdict(update, context, duel_data: dict, winner_key) ->
         winner = duel_data["players"][winner_key]
         challenger_action = _ACTIONS[duel_data["actions"][str(challenger_id)]][0]
         opponent_action = _ACTIONS[duel_data["actions"][str(opponent_id)]][0]
-        await update.callback_query.edit_message_text(
+        verdict = (
             f"{duel_data['scenario']['title']}\n\n"
             f"{duel_data['players']['challenger']['name']}: {challenger_action}\n"
             f"{duel_data['players']['opponent']['name']}: {opponent_action}\n\n"
@@ -932,6 +949,7 @@ async def _publish_duel_verdict(update, context, duel_data: dict, winner_key) ->
             f"Вердикт гейм-мастера: {judgement['reason']}"
             f"\nБанк: {_agent_amount_text(duel_data['agent_type'], duel_data['stake_amount'] * 2)}."
         )
+        await edit_duel_card(context, duel_id, update.callback_query, verdict=verdict)
         logger.info(
             "duel: completed chat=%s winner=%s challenger=%s opponent=%s",
             update.effective_chat.id,

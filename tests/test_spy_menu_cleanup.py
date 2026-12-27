@@ -96,7 +96,9 @@ async def test_spy_screens_schedule_their_own_response(tmp_path, monkeypatch, sc
         effective_user=SimpleNamespace(
             id=1, username="bond", full_name="Private Name", is_bot=False
         ),
-        callback_query=SimpleNamespace(data=f"spy:menu:{screen}", answer=AsyncMock()),
+        callback_query=SimpleNamespace(
+            data=f"spy:menu:{screen}", answer=AsyncMock(side_effect=NetworkError("offline"))
+        ),
         message=SimpleNamespace(message_id=11),
     )
     try:

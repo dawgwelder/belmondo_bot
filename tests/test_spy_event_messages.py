@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.error import BadRequest
+from telegram.error import BadRequest, NetworkError
 
 from handlers.spy import (
     callback_contacts,
@@ -44,7 +44,7 @@ from spy_game.telegram_messages import (
 @pytest.mark.asyncio
 @pytest.mark.parametrize("via_callback", [False, True])
 @pytest.mark.parametrize(
-    "failure", [None, BadRequest("Message is not modified"), RuntimeError("offline")]
+    "failure", [None, BadRequest("Message is not modified"), BadRequest("Message can't be edited")]
 )
 async def test_compact_message_and_keyboard_fallback(via_callback, failure):
     target = SimpleNamespace(
@@ -55,13 +55,11 @@ async def test_compact_message_and_keyboard_fallback(via_callback, failure):
         edited = await compact_event_query(target, "✅ Тайник обыскан.")
     else:
         edited = await compact_event_message(target, -100, 77, "✅ Тайник обыскан.")
-    assert edited == (not isinstance(failure, RuntimeError))
+    assert edited == ("can't be edited" not in str(failure))
     target.edit_message_text.assert_awaited_once()
     assert target.edit_message_text.await_args.kwargs["text"] == "✅ Тайник обыскан."
     assert target.edit_message_text.await_args.kwargs["reply_markup"] is None
-    assert target.edit_message_reply_markup.await_count == int(
-        isinstance(failure, RuntimeError)
-    )
+    assert target.edit_message_reply_markup.await_count == int(not edited)
 
 
 @pytest.mark.asyncio
@@ -71,7 +69,7 @@ async def test_compact_message_and_keyboard_fallback(via_callback, failure):
         (77, None, None, 0),
         (77, BadRequest("Message is not modified"), None, 0),
         (77, BadRequest("Message to edit not found"), None, 1),
-        (77, RuntimeError("offline"), RuntimeError("offline"), 1),
+        (77, BadRequest("Message can't be edited"), BadRequest("Message can't be edited"), 1),
         (None, None, None, 1),
     ],
 )
@@ -193,12 +191,17 @@ async def test_result_is_sent_only_when_original_cannot_be_edited(
         ),
     ],
 )
+@pytest.mark.parametrize("lost_alert", [False, True])
 @pytest.mark.parametrize("username", ["bond", None])
 async def test_callback_replaces_source_with_complete_result(
-    monkeypatch, handler, method, result, expected, username
+    monkeypatch, handler, method, result, expected, username, lost_alert
 ):
     service = SimpleNamespace(
         settings=SimpleNamespace(death_operation_reward_multiplier=2),
+        claim_event_result=AsyncMock(
+            side_effect=lambda event_id, text: dict(chat_id=-100, message_id=77, text=text)
+        ),
+        complete_event_delivery=AsyncMock(),
         **{method: AsyncMock(return_value=result)},
     )
     monkeypatch.setattr(f"{handler.__module__}._service", lambda context: service)
@@ -207,7 +210,7 @@ async def test_callback_replaces_source_with_complete_result(
     query = SimpleNamespace(
         id="attempt",
         message=SimpleNamespace(message_id=77),
-        answer=AsyncMock(),
+        answer=AsyncMock(side_effect=NetworkError("offline") if lost_alert else None),
         edit_message_text=AsyncMock(),
         edit_message_reply_markup=AsyncMock(),
     )
@@ -247,7 +250,7 @@ async def test_tick_compacts_expired_events_and_preserves_personal_mission_resul
 ):
     service = SimpleNamespace(
         claim_event_delivery=AsyncMock(return_value=True),
-        mark_event_closed=AsyncMock(),
+        complete_event_delivery=AsyncMock(),
         tick=AsyncMock(
             return_value=TickResult(
                 expired=(
@@ -280,7 +283,7 @@ async def test_tick_compacts_expired_events_and_preserves_personal_mission_resul
         for call in bot.edit_message_text.await_args_list
     }
     assert set(edits) == {1, 2, 4}
-    assert service.mark_event_closed.await_count == 3
+    assert service.complete_event_delivery.await_count == 3
     assert (
         edits[1]["text"]
         == "⌛ Набор: время истекло.\nКонтакты: 1/3\nПодтверждены: @bond"

@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-from telegram.error import BadRequest
+from telegram.error import BadRequest, NetworkError
 
-from handlers.spy import callbacks, publication, transport
+from handlers.spy import callbacks, jobs, publication, transport
 from handlers.spy.event_views import _html5_game_keyboard
 from spy_game import seasons
 from spy_game.intercept_puzzles import signal_scenario
@@ -178,6 +178,28 @@ async def press(ctx, uid, callback):
     await callbacks.spy_callback(update, ctx)
     query.answer.assert_awaited_once()
     return query
+
+
+@pytest.mark.asyncio
+async def test_cooperative_retry_loads_latest_progress_and_cannot_replace_result(service, monkeypatch):
+    clock = [NOW]
+    monkeypatch.setattr("spy_game.service.moscow_now", lambda: clock[0])
+    ctx = context(service)
+    event = await spawn(service, "cooperative_operation")
+    await group(service, event, 1)
+    await group(service, event, 2)
+    clock[0] += timedelta(seconds=5)
+    ctx.bot.edit_message_text.side_effect = [NetworkError("offline"), None]
+    await jobs.retry_card_edits(ctx)
+    edit = ctx.bot.edit_message_text
+    assert "2/3" in edit.await_args.kwargs["text"]
+    assert len(edit.await_args.kwargs["reply_markup"].inline_keyboard) == 2
+    monkeypatch.setattr("spy_game.use_cases.events.moscow_now", lambda: clock[0])
+    await press(ctx, 3, f"spy:cooperate:{event.event_id}")
+    clock[0] += timedelta(seconds=30)
+    await jobs.retry_card_edits(ctx)
+    assert edit.await_count == 2 and edit.await_args.kwargs["reply_markup"] is None
+    assert "ОПЕРАЦИЯ ЗАВЕРШЕНА" in edit.await_args.kwargs["text"]
 
 
 @pytest.mark.asyncio

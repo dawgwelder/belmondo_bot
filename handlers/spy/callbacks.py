@@ -5,6 +5,7 @@ import re
 
 from telegram import Update
 from telegram.ext import ContextTypes
+from spy_game.telegram_messages import answer_callback
 from .callback_contacts import handle_exchange, handle_npc
 from .callback_economy import (
     handle_agency,
@@ -37,7 +38,7 @@ async def spy_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if query is None or user is None or chat is None:
         return
     if not isinstance(query.data, str) or not re.fullmatch(SPY_CALLBACK_PATTERN, query.data):
-        await query.answer("Некорректный сигнал.", show_alert=True)
+        await answer_callback(query, "Некорректный сигнал.", show_alert=True)
         return
     _, category, value = query.data.split(":", 2)
     service = _service(context)
@@ -56,7 +57,7 @@ async def spy_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             None,
         )
     if handler is None:
-        await query.answer("Неизвестное действие.", show_alert=True)
+        await answer_callback(query, "Неизвестное действие.", show_alert=True)
         return
     await handler(update, context, category, value)
 

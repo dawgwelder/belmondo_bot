@@ -6,6 +6,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 from spy_game import death_mission_ui
 from time_utils import MOSCOW
+from spy_game.telegram_messages import answer_callback
 from .context import _service
 from .formatting import legacy_insignia
 from .menu import _profile_for_update, _send_menu
@@ -42,12 +43,12 @@ async def handle_menu(
         "status",
         "achievements",
     }:
-        await query.answer("Неизвестный пункт меню.", show_alert=True)
+        await answer_callback(query, "Неизвестный пункт меню.", show_alert=True)
         return
     if value == "leaderboard" and (season := await service.season.view(user.id)):
         await handle_season(update, context, "s2", "current", data=season)
         return
-    await query.answer()
+    await answer_callback(query)
     if value == "refresh":
         await _send_menu(update, context)
         return

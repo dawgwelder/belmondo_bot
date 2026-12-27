@@ -13,10 +13,11 @@ from datetime import timedelta
 from weakref import WeakValueDictionary
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.error import BadRequest, Forbidden, RetryAfter
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from .death_mission import signed
 from .death_mission_repository import TERMINAL, iso
+from .telegram_messages import edit_retry_delay
 
 
 logger = logging.getLogger("Belmondo Logger")
@@ -450,18 +451,6 @@ async def publish_pending(service, bot):
                     ),
                     timeout=10,
                 )
-            except RetryAfter as error:
-                delay = error.retry_after
-                if not isinstance(delay, timedelta):
-                    delay = timedelta(seconds=delay)
-                await service.database.transaction(
-                    lambda c: c.execute(
-                        "UPDATE death_mission_outbox SET next_attempt_at=? WHERE run_id=?",
-                        (iso(moscow_now() + delay), run_id),
-                    ),
-                    immediate=True,
-                )
-                return
             except Forbidden:
                 delivered = False
             except BadRequest as error:
@@ -473,6 +462,19 @@ async def publish_pending(service, bot):
                 else:
                     logger.warning("death_result_edit_failed run_id=%s", run_id)
                     continue
+            except (NetworkError, RetryAfter, OSError, asyncio.TimeoutError) as error:
+                delay = edit_retry_delay(error)
+                await service.database.transaction(
+                    lambda c: c.execute(
+                        "UPDATE death_mission_outbox SET next_attempt_at=? WHERE run_id=?",
+                        (iso(moscow_now() + delay), run_id),
+                    ),
+                    immediate=True,
+                )
+                logger.warning("death_result_retry run_id=%s error=%s", run_id, type(error).__name__)
+                if isinstance(error, RetryAfter):
+                    return
+                continue
             except Exception:
                 logger.warning("death_result_edit_failed run_id=%s", run_id)
                 continue

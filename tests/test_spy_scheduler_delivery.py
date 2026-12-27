@@ -67,7 +67,7 @@ async def test_chase_failed_fallback_retries_after_restart(pending_chase):
     try:
         await restarted.initialize(now=clock[0])
         context.bot_data["spy_game"] = restarted
-        clock[0] += timedelta(seconds=59)
+        clock[0] += timedelta(seconds=2)
         await adapter.chase_tick(context)
         context.bot.send_message.assert_awaited_once()
         clock[0] += timedelta(seconds=1)
@@ -83,7 +83,8 @@ async def test_chase_failed_fallback_retries_after_restart(pending_chase):
 @pytest.mark.parametrize(
     ("error", "delay"),
     [
-        (NetworkError("offline"), 60),
+        (NetworkError("offline"), 3),
+        (RetryAfter(8), 8),
         (RetryAfter(180), 180),
         (RetryAfter(timedelta(seconds=180)), 180),
     ],

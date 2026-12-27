@@ -225,7 +225,7 @@ class SpyDuelRepository:
             """
             UPDATE spy_duels
             SET opponent_user_id = ?, opponent_username = ?, status = 'choosing',
-                accepted_at = ?, expires_at = ?
+                accepted_at = ?, expires_at = ?, card_due_at = ?
             WHERE id = ? AND status = 'pending'
             """,
             (
@@ -233,6 +233,7 @@ class SpyDuelRepository:
                 self._normalize_username(username),
                 now_value,
                 _iso(expires_at),
+                _iso(now + timedelta(seconds=5)),
                 duel_id,
             ),
         )
@@ -266,8 +267,8 @@ class SpyDuelRepository:
             return self._model(row, DuelWagerStatus.ALREADY_MOVED)
 
         connection.execute(
-            f"UPDATE spy_duels SET {column} = ? WHERE id = ? AND {column} IS NULL",
-            (action, duel_id),
+            f"UPDATE spy_duels SET {column} = ?, card_due_at=? WHERE id = ? AND {column} IS NULL",
+            (action, _iso(now + timedelta(seconds=5)), duel_id),
         )
         row = self._row(connection, duel_id)
         if row["challenger_action"] is None or row["opponent_action"] is None:
@@ -406,14 +407,16 @@ class SpyDuelRepository:
         now: datetime,
     ) -> DuelWager:
         now_value = _iso(now)
+        # Leave time for the narrated verdict before recovering a bare settlement.
+        due = now + timedelta(seconds=60 if resolution == "moves" else 5)
         updated = connection.execute(
             """
             UPDATE spy_duels
             SET status = 'resolved', winner_user_id = ?, resolution = ?,
-                resolved_at = ?
+                resolved_at = ?, card_due_at = ?
             WHERE id = ? AND status = 'choosing'
             """,
-            (winner_user_id, resolution, now_value, row["id"]),
+            (winner_user_id, resolution, now_value, _iso(due), row["id"]),
         )
         if updated.rowcount == 1:
             pot = row["stake_amount"] * 2
@@ -438,10 +441,10 @@ class SpyDuelRepository:
         updated = connection.execute(
             """
             UPDATE spy_duels
-            SET status = 'refunded', resolution = ?, resolved_at = ?
+            SET status = 'refunded', resolution = ?, resolved_at = ?, card_due_at = ?
             WHERE id = ? AND status IN ('pending', 'choosing')
             """,
-            (resolution, now_value, row["id"]),
+            (resolution, now_value, _iso(now + timedelta(seconds=5)), row["id"]),
         )
         if updated.rowcount == 1:
             self._add_agents(

@@ -2837,12 +2837,16 @@ async def test_recruitment_clicks_edit_original_message_without_public_names(
 ):
     service = await initialized_service(tmp_path)
     event = (await service.manual_spawn(CHAT_ID, now=datetime.now(MOSCOW))).event
+    assert await service.attach_message(event.event_id, 42)
     send_rich = AsyncMock()
     monkeypatch.setattr(spy_transport, "send_rich_message", send_rich)
     send_message = AsyncMock()
     context = SimpleNamespace(
         bot_data={"spy_game": service, "paused": False},
-        bot=SimpleNamespace(token="TOKEN", send_message=send_message),
+        bot=SimpleNamespace(
+            token="TOKEN", send_message=send_message,
+            edit_message_text=AsyncMock(), edit_message_reply_markup=AsyncMock(),
+        ),
     )
     progress = RecruitmentProgress(event.event_id, 0, 3)
     current_text = spy_handlers._recruitment_message_text("Завязка.", progress)
@@ -2861,7 +2865,7 @@ async def test_recruitment_clicks_edit_original_message_without_public_names(
                 answer=AsyncMock(),
                 edit_message_text=edit_message_text,
                 edit_message_reply_markup=AsyncMock(),
-                message=SimpleNamespace(text=current_text),
+                message=SimpleNamespace(message_id=42, text=current_text),
             )
             update = SimpleNamespace(
                 callback_query=query,
@@ -2869,6 +2873,9 @@ async def test_recruitment_clicks_edit_original_message_without_public_names(
                 effective_chat=SimpleNamespace(id=CHAT_ID, type="supergroup"),
             )
             await spy_handlers.spy_callback(update, context)
+            if user.id == 3:
+                edit_message_text = context.bot.edit_message_text
+                assert edit_message_text.await_args.kwargs["message_id"] == 42
             edit_message_text.assert_awaited_once()
             current_text = edit_message_text.await_args.kwargs["text"]
             edited_texts.append(current_text)

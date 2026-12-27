@@ -95,6 +95,7 @@ async def test_partial_startup_releases_every_resource(monkeypatch, failure, cap
     if failure in {"web", "poll", "stop"}:
         jobs = {call.kwargs["name"] for call in application.job_queue.run_repeating.call_args_list}
         assert "spy-mission-results" in jobs
+        assert "spy-card-edits" in jobs
 
 
 def test_only_new_commands_reach_handlers():

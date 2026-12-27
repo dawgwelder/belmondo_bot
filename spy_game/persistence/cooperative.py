@@ -9,6 +9,7 @@ from ..models import CooperativeResult, CooperativeStatus, Reward
 from .economy import EconomyRepository
 from .lifecycle import LifecycleRepository
 from .base import RepositoryComponent, RepositoryContext, _datetime, _iso
+from .delivery import queue_progress
 
 
 class CooperativeRepository(RepositoryComponent):
@@ -142,6 +143,7 @@ class CooperativeRepository(RepositoryComponent):
                 exit_votes=group.exit_votes + 1,
             )
             if group.exit_votes < 2:
+                queue_progress(connection, event_id, now)
                 return group
         else:
             self.economy.ensure_user(
@@ -181,6 +183,8 @@ class CooperativeRepository(RepositoryComponent):
                 ),
             )
             if group.contributions < group.required_contributions:
+                if group.expires_at:
+                    queue_progress(connection, event_id, now)
                 return group
 
         participant_ids = group.participant_user_ids

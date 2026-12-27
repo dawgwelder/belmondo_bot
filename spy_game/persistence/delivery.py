@@ -100,6 +100,47 @@ def pending_closures(connection, now_value):
     )
 
 
+def queue_progress(connection, event_id, now):
+    connection.execute(
+        """INSERT INTO event_delivery(event_id, kind, next_attempt_at)
+           SELECT id, 'progress', ? FROM game_events
+           WHERE id=? AND status='active' AND message_id IS NOT NULL
+           ON CONFLICT(event_id) DO UPDATE SET next_attempt_at=excluded.next_attempt_at
+           WHERE kind='progress'""",
+        (_iso(now + timedelta(seconds=5)), event_id),
+    )
+
+
+def pending_edits(connection, now):
+    # Give the original callback time to attach the formatted result first.
+    return connection.execute(
+        """SELECT d.event_id, d.kind, e.chat_id, e.message_id, e.event_type
+           FROM event_delivery d CROSS JOIN game_events e ON e.id=d.event_id
+           WHERE d.kind IN ('result','progress') AND d.next_attempt_at <= ?
+             AND (d.kind='progress' OR d.payload_json IS NOT NULL OR e.resolved_at <= ?)
+           ORDER BY d.next_attempt_at, d.event_id LIMIT 20""",
+        (_iso(now), _iso(now - timedelta(seconds=10))),
+    ).fetchall()
+
+
+def claim_result(connection, event_id, text, now):
+    if not claim(connection, event_id, "result", now):
+        return None
+    if text is not None:
+        connection.execute(
+            "UPDATE event_delivery SET payload_json=json_quote(?) WHERE event_id=?",
+            (text, event_id),
+        )
+    return connection.execute(
+        """SELECT e.chat_id, e.message_id, e.event_type, u.username,
+                  json_extract(d.payload_json, '$') AS text
+           FROM event_delivery d JOIN game_events e ON e.id=d.event_id
+           LEFT JOIN users u ON u.user_id=e.winner_user_id
+           WHERE d.event_id=?""",
+        (event_id,),
+    ).fetchone()
+
+
 def claim(connection, event_id, kind, now):
     """Lease an edit or send for longer than the adapter's network timeout."""
     now_value = _iso(now)
@@ -107,7 +148,7 @@ def claim(connection, event_id, kind, now):
         connection.execute(
             """UPDATE event_delivery SET next_attempt_at=?
            WHERE event_id=? AND kind=? AND next_attempt_at <= ?
-             AND (kind='close' OR EXISTS (
+             AND (kind!='publish' OR EXISTS (
                SELECT 1 FROM game_events e JOIN chat_state c ON c.chat_id=e.chat_id
                WHERE e.id=event_delivery.event_id AND c.enabled=1 AND e.status='active'
                  AND e.message_id IS NULL AND e.expires_at > ?

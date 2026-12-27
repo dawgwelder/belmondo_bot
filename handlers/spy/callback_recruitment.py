@@ -6,6 +6,7 @@ from telegram.ext import ContextTypes
 from config import logger
 from spy_game.models import ClaimStatus
 from spy_game.settings import AGENT_TYPES
+from spy_game.telegram_messages import answer_callback, clear_stale_keyboard
 from .context import _service
 from .formatting import _display_name
 from .publication import _edit_recruitment_progress
@@ -29,14 +30,16 @@ async def handle_claim(
         )
     except Exception:
         logger.exception("spy_game: claim failed event_id=%s", value)
-        await query.answer(
+        await answer_callback(
+            query,
             "Связь с центром потеряна. Попробуйте ещё раз.", show_alert=True
         )
         return
 
     if result.status is ClaimStatus.WON:
         agent = AGENT_TYPES[result.reward.agent_type]
-        await query.answer(
+        await answer_callback(
+            query,
             f"Контакт {result.claims}/{result.required_claims}: "
             f"{agent.display_name} ×{result.reward.amount}",
             show_alert=True,
@@ -52,16 +55,18 @@ async def handle_claim(
             result.reward.amount,
         )
     elif result.status is ClaimStatus.ALREADY_CLAIMED:
-        await query.answer(
+        await answer_callback(
+            query,
             "Вы уже получили агента в этом наборе.",
             show_alert=True,
         )
     elif result.status is ClaimStatus.EXPIRED:
-        await query.answer("Окно контакта уже закрылось.", show_alert=True)
+        await answer_callback(query, "Окно контакта уже закрылось.", show_alert=True)
         await _edit_recruitment_progress(context, query, service, value)
     elif result.status is ClaimStatus.ALREADY_RESOLVED:
-        await query.answer("Другой агент оказался быстрее.", show_alert=True)
+        await answer_callback(query, "Набор уже завершён.", show_alert=True)
+        await clear_stale_keyboard(service, update, value)
     elif result.status is ClaimStatus.DISABLED:
-        await query.answer("Разведсеть сейчас отключена.", show_alert=True)
+        await answer_callback(query, "Разведсеть сейчас отключена.", show_alert=True)
     else:
-        await query.answer("Этот сигнал больше недействителен.", show_alert=True)
+        await answer_callback(query, "Этот сигнал больше недействителен.", show_alert=True)

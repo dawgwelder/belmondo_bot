@@ -2,15 +2,51 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 
 from telegram import Update
 from telegram.error import BadRequest, Forbidden
 from telegram.ext import ContextTypes
 from config import logger
+from handlers.duel import edit_duel_card
+from spy_game.telegram_messages import deliver_result, edit_retry_delay
+from .chase import render_chase
 from .context import _event_lock, _service
-from .publication import publish_and_attach, retry_delay
+from .publication import edit_progress, edit_recruitment, publish_and_attach, show_cooperative
 from .event_views import _recruitment_message_text
 from .season import publish_week
+
+
+async def retry_card_edits(context):
+    service = _service(context)
+    for expired in await service.pending_closures():
+        await _deliver_closure(context, service, expired)
+    for card in await service.pending_card_edits():
+        event_id = card["event_id"]
+        try:
+            async with _event_lock(context, event_id):
+                if card["kind"] == "result":
+                    await deliver_result(service, context.bot, event_id)
+                    continue
+                if not await service.claim_event_delivery(event_id, "progress"):
+                    continue
+                write = partial(
+                    context.bot.edit_message_text,
+                    chat_id=card["chat_id"], message_id=card["message_id"],
+                )
+                if card["event_type"] == "chase":
+                    await render_chase(context, service, await service.get_chase(event_id))
+                elif card["event_type"] == "recruitment":
+                    await edit_recruitment(context, service, event_id, write)
+                elif card["event_type"] == "cooperative_operation":
+                    await edit_progress(service, event_id, show_cooperative(write, service, event_id))
+        except Exception:
+            logger.exception("spy_game: card recovery failed event_id=%s", event_id)
+    for duel_id in await service.duels.pending_cards():
+        try:
+            await edit_duel_card(context, duel_id, due=True)
+        except Exception:
+            logger.exception("duel: card recovery failed duel=%s", duel_id)
 
 
 async def track_spy_activity(
@@ -49,13 +85,17 @@ async def spy_game_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
                 "spy_game: event publication failed event_id=%s", event.event_id
             )
     for expired in result.expired:
-        if expired.result_managed:
-            continue
-        try:
-            if await service.claim_event_delivery(expired.event_id, "close"):
-                await _close_event(context, service, expired)
-        except Exception:
-            logger.exception("spy_game: closure failed event_id=%s", expired.event_id)
+        await _deliver_closure(context, service, expired)
+
+
+async def _deliver_closure(context, service, expired):
+    if expired.result_managed:
+        return
+    try:
+        if await service.claim_event_delivery(expired.event_id, "close"):
+            await _close_event(context, service, expired)
+    except Exception:
+        logger.exception("spy_game: closure failed event_id=%s", expired.event_id)
 
 
 async def _close_event(context, service, expired):
@@ -95,10 +135,10 @@ async def _close_event(context, service, expired):
                 type(error).__name__,
             )
             await service.defer_event_delivery(
-                expired.event_id, "close", retry_delay(error)
+                expired.event_id, "close", edit_retry_delay(error)
             )
             return
-        await service.mark_event_closed(expired.event_id)
+        await service.complete_event_delivery(expired.event_id, "close")
 
 
 async def _edit_expired(bot, expired, text):

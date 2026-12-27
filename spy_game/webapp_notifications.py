@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from config import logger
-from .telegram_messages import publish_event_result
+from .telegram_messages import deliver_result
 from .models import DeadDropGameRun, FindMoleGameRun, InterceptGameRun
 from .settings import AGENT_TYPES, ITEM_TYPES
 
 
-async def announce_intercept_win(bot, result: InterceptGameRun) -> None:
+async def announce_intercept_win(service, bot, result: InterceptGameRun) -> None:
     if result.chat_id is None or result.reward is None:
         return
     item = ITEM_TYPES.get(result.reward.reward_id or "")
@@ -17,10 +17,10 @@ async def announce_intercept_win(bot, result: InterceptGameRun) -> None:
         else "награда Центра"
     )
     try:
-        await publish_event_result(
+        await deliver_result(
+            service,
             bot,
-            chat_id=result.chat_id,
-            message_id=result.message_id,
+            result.event_id,
             text=(
                 "✅ ШИФР РАСКРЫТ\n"
                 f"{result.public_name or 'Скрытый агент'} восстановил канал "
@@ -34,7 +34,7 @@ async def announce_intercept_win(bot, result: InterceptGameRun) -> None:
         )
 
 
-async def announce_dead_drop_win(bot, result: DeadDropGameRun) -> None:
+async def announce_dead_drop_win(service, bot, result: DeadDropGameRun) -> None:
     if result.chat_id is None or result.reward is None:
         return
     if result.reward.reward_type == "item":
@@ -54,10 +54,10 @@ async def announce_dead_drop_win(bot, result: DeadDropGameRun) -> None:
     else:
         reward_text = "ничего — тайник оказался пуст"
     try:
-        await publish_event_result(
+        await deliver_result(
+            service,
             bot,
-            chat_id=result.chat_id,
-            message_id=result.message_id,
+            result.event_id,
             text=(
                 "✅ ТАЙНИК ВСКРЫТ\n"
                 f"{result.public_name or 'Скрытый агент'} подобрал код "
@@ -71,7 +71,7 @@ async def announce_dead_drop_win(bot, result: DeadDropGameRun) -> None:
         )
 
 
-async def announce_find_mole_win(bot, result: FindMoleGameRun) -> None:
+async def announce_find_mole_win(service, bot, result: FindMoleGameRun) -> None:
     if (
         result.chat_id is None
         or result.item_reward is None
@@ -91,10 +91,10 @@ async def announce_find_mole_win(bot, result: FindMoleGameRun) -> None:
         else "агенты Tier 1"
     )
     try:
-        await publish_event_result(
+        await deliver_result(
+            service,
             bot,
-            chat_id=result.chat_id,
-            message_id=result.message_id,
+            result.event_id,
             text=(
                 "✅ КРОТ РАСКРЫТ\n"
                 f"{result.public_name or 'Скрытый агент'} завершил расследование "

@@ -2,12 +2,45 @@
 from __future__ import annotations
 
 from datetime import datetime
+from time_utils import moscow_iso
 from ..duels import DUEL_ACTIONS
 from ..models import DuelWager, DuelWagerStatus
 from .base import UseCases, moscow_now
 
 
 class DuelsUseCases(UseCases):
+    async def pending_cards(self):
+        return await self.database.read(
+            lambda c: [r[0] for r in c.execute(
+                """SELECT id FROM spy_duels WHERE card_due_at<=? AND message_id IS NOT NULL
+                   ORDER BY card_due_at LIMIT 20""",
+                (moscow_iso(moscow_now()),),
+            )]
+        )
+
+    async def card(self, duel_id, *, due):
+        def read(c):
+            row = self.duel_repository._row(c, duel_id)
+            if not row or row["message_id"] is None:
+                return None
+            if due and (not row["card_due_at"] or row["card_due_at"] > moscow_iso(moscow_now())):
+                return None
+            return self.duel_repository._model(row)
+
+        return await self.database.read(read)
+
+    async def finish_card(self, wager, delay=None):
+        # A slow edit must not acknowledge a newer turn or the final settlement.
+        await self.database.transaction(
+            lambda c: c.execute(
+                """UPDATE spy_duels SET card_due_at=? WHERE id=?
+                   AND resolution IS ? AND challenger_action IS ? AND opponent_action IS ?""",
+                (moscow_iso(moscow_now() + delay) if delay is not None else None,
+                 wager.duel_id, wager.resolution, wager.challenger_action, wager.opponent_action),
+            ).rowcount,
+            immediate=True,
+        )
+
     async def create_duel_wager(
         self,
         *,

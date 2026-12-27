@@ -1,6 +1,7 @@
 """Paginated Telegram archive with owner-bound title controls."""
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from spy_game.telegram_messages import answer_callback, retry_edit
 from .context import _service
 from .cleanup import schedule_menu_cleanup
 
@@ -69,7 +70,7 @@ async def send_archive(update, context, page=0, *, edit=False):
         # Avoid Telegram's MessageNotModified on repeated callbacks.
         message = update.callback_query.message
         if message.text != text or message.reply_markup != keyboard:
-            await update.callback_query.edit_message_text(text, reply_markup=keyboard)
+            await retry_edit(update.callback_query.edit_message_text, text, reply_markup=keyboard)
     else:
         message = await context.bot.send_message(
             update.effective_chat.id, text, reply_markup=keyboard
@@ -86,11 +87,12 @@ async def handle_archive(update, context, category, value):
     if getattr(
         update.effective_chat, "type", None
     ) != "private" and not service.chat_is_available(update.effective_chat.id):
-        await query.answer("Игра недоступна в этом чате.", show_alert=True)
+        await answer_callback(query, "Игра недоступна в этом чате.", show_alert=True)
         return
     owner, _, argument = value.partition("_")
     if owner != str(update.effective_user.id):
-        await query.answer(
+        await answer_callback(
+            query,
             "Это чужое досье. Откройте свой архив через /spy.", show_alert=True
         )
         return
@@ -98,16 +100,16 @@ async def handle_archive(update, context, category, value):
         key = None if argument == "none" else argument
         ok = await service.select_achievement_title(update.effective_user.id, key)
         if not ok:
-            await query.answer("Этот титул ещё не получен.", show_alert=True)
+            await answer_callback(query, "Этот титул ещё не получен.", show_alert=True)
             return
         archive = await service.get_achievements(update.effective_user.id)
         index = next((i for i, a in enumerate(archive["entries"]) if a["id"] == key), 0)
         page = index // PAGE_SIZE
-        await query.answer("Титул обновлён.")
+        await answer_callback(query, "Титул обновлён.")
     else:
         if not argument.isdecimal() or len(argument) > 3:
-            await query.answer("Неизвестная страница.", show_alert=True)
+            await answer_callback(query, "Неизвестная страница.", show_alert=True)
             return
         page = int(argument)
-        await query.answer()
+        await answer_callback(query)
     await send_archive(update, context, page, edit=True)

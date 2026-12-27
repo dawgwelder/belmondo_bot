@@ -7,6 +7,7 @@ from telegram.error import BadRequest, Forbidden, RetryAfter
 
 from config import logger
 from spy_game.webapp_auth import chat_handle
+from spy_game.telegram_messages import answer_callback, retry_edit
 from .context import _service
 from .formatting import LEGACY_MARKS, _display_name
 from .transport import _send_temporary_rich
@@ -289,7 +290,7 @@ async def open_case(update, context, *, handle=None, selected=None, selected_wee
     text, keyboard = _case_text(data, handle, selected if selected_week == data["week"] else None)
     if edit:
         try:
-            await update.callback_query.edit_message_text(text, reply_markup=keyboard)
+            await retry_edit(update.callback_query.edit_message_text, text, reply_markup=keyboard)
             return
         except BadRequest as error:
             if "message is not modified" in str(error).lower():
@@ -305,7 +306,7 @@ async def start_case(update, context):
 async def handle_private(update, context, category, value):
     query, user = update.callback_query, update.effective_user
     if update.effective_chat.type != "private":
-        await query.answer("Откройте личное дело.", show_alert=True)
+        await answer_callback(query, "Откройте личное дело.", show_alert=True)
         return
     week, handle, action, choice = value.split("_", 3)
     service = _service(context)
@@ -318,7 +319,7 @@ async def handle_private(update, context, category, value):
         None,
     )
     if chat is None:
-        await query.answer(ERRORS["disabled"], show_alert=True)
+        await answer_callback(query, ERRORS["disabled"], show_alert=True)
         return
     if action in ("answer", "role", "vote"):
         status = await service.season.action(
@@ -331,9 +332,9 @@ async def handle_private(update, context, category, value):
             choice=choice,
         )
         if status != "ok":
-            await query.answer(ERRORS.get(status, "Недоступно."), show_alert=True)
+            await answer_callback(query, ERRORS.get(status, "Недоступно."), show_alert=True)
             return
-    await query.answer()
+    await answer_callback(query)
     await open_case(
         update,
         context,
@@ -349,7 +350,7 @@ async def handle_season(update, context, category, value, *, data=None):
     service = _service(context)
     group = chat.type in ("group", "supergroup")
     if not service.settings.enabled or (group and not service.chat_is_available(chat.id)):
-        await query.answer(ERRORS["disabled"], show_alert=True)
+        await answer_callback(query, ERRORS["disabled"], show_alert=True)
         return
     if group and value[1:2] == "_" and value[:1] in "123456" and value[2:] in ROLES:
         await service.touch_member_now(chat.id, user.id, title=chat.title)
@@ -362,14 +363,15 @@ async def handle_season(update, context, category, value, *, data=None):
             action="role",
             choice=value[2:],
         )
-        await query.answer(
+        await answer_callback(
+            query,
             "Связь установлена." if result == "ok" else ERRORS.get(result, "Недоступно."),
             show_alert=result != "ok",
         )
         return
     data = data or await service.season.view(user.id)
     if not data:
-        await query.answer("Сезон 2 пока не открыт.", show_alert=True)
+        await answer_callback(query, "Сезон 2 пока не открыт.", show_alert=True)
         return
     if value in ("my_archive", "my_career"):
         tab = value[3:]
@@ -386,7 +388,7 @@ async def handle_season(update, context, category, value, *, data=None):
                 if tab == "archive"
                 else "Создайте досье через /spy."
             )
-        await query.answer(result, show_alert=True)
+        await answer_callback(query, result, show_alert=True)
         return
     if value == "mine":
         rank = data["rank"] or "—"
@@ -402,9 +404,9 @@ async def handle_season(update, context, category, value, *, data=None):
             f"«{contract['title']}» · {contract['count']}/{contract['limit']}",
             contract["description"],
         ]
-        await query.answer("\n".join(lines), show_alert=True)
+        await answer_callback(query, "\n".join(lines), show_alert=True)
         return
-    await query.answer()
+    await answer_callback(query)
     if value in TABS:
         await send_board(update, context, data, value)
     elif value == "case":

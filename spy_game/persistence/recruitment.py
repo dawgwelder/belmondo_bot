@@ -7,6 +7,7 @@ from ..models import ClaimResult, ClaimStatus, RecruitmentProgress, Reward
 from .economy import EconomyRepository
 from .lifecycle import LifecycleRepository
 from .base import RepositoryComponent, RepositoryContext, _iso
+from .delivery import queue_progress
 
 
 class RecruitmentRepository(RepositoryComponent):
@@ -126,6 +127,8 @@ class RecruitmentRepository(RepositoryComponent):
             )
             if resolved.rowcount != 1:
                 raise RuntimeError("recruitment changed inside serialized transaction")
+        else:
+            queue_progress(connection, event_id, now)
         return ClaimResult(
             ClaimStatus.WON,
             event_id,

@@ -1,16 +1,18 @@
 """Persisted chase timers and serialized Telegram updates."""
-from datetime import timedelta
+import asyncio
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.error import BadRequest, RetryAfter
+from telegram.error import BadRequest, NetworkError, RetryAfter
 
 from config import logger
 from spy_game.chase_rules import CHASE_SECONDS
 from spy_game.models import ChaseStatus
 from spy_game.settings import AGENT_TYPES, ITEM_TYPES
 from time_utils import MOSCOW, moscow_now
+from spy_game.telegram_messages import answer_callback, clear_stale_keyboard, edit_retry_delay
 from .context import _event_lock, _service
 from .formatting import _display_name
+from .publication import edit_progress
 
 
 def chase_text(result):
@@ -36,7 +38,7 @@ def chase_text(result):
 
 
 async def render_chase(context, service, result):
-    if result.message_id is None:
+    if result.message_id is None or result.status not in (ChaseStatus.STARTED, ChaseStatus.COMPLETED):
         return
     completed = result.status is ChaseStatus.COMPLETED
     if completed and not await service.claim_chase_notification(result.event_id):
@@ -53,36 +55,38 @@ async def render_chase(context, service, result):
             ]
         )
     text = chase_text(result)
+    edit = context.bot.edit_message_text(
+        chat_id=result.chat_id,
+        message_id=result.message_id,
+        text=text,
+        reply_markup=keyboard,
+    )
+    if not completed:
+        await edit_progress(service, result.event_id, edit)
+        return
     try:
         try:
-            await context.bot.edit_message_text(
-                chat_id=result.chat_id,
-                message_id=result.message_id,
-                text=text,
-                reply_markup=keyboard,
-            )
+            await asyncio.wait_for(edit, timeout=10)
         except BadRequest as error:
             reason = str(error).lower()
             if "message is not modified" in reason:
                 pass
-            elif completed and any(
+            elif any(
                 message in reason
                 for message in ("message to edit not found", "message can't be edited")
             ):
-                await context.bot.send_message(chat_id=result.chat_id, text=text)
+                await asyncio.wait_for(
+                    context.bot.send_message(chat_id=result.chat_id, text=text), timeout=10
+                )
             else:
                 raise
-    except RetryAfter as error:
-        if completed:
-            delay = error.retry_after
-            if not isinstance(delay, timedelta):
-                delay = timedelta(seconds=delay)
+    except (NetworkError, RetryAfter, OSError, asyncio.TimeoutError) as error:
+        if not isinstance(error, BadRequest):
             await service.defer_chase_notification(
-                result.event_id, moscow_now() + delay
+                result.event_id, moscow_now() + edit_retry_delay(error)
             )
         raise
-    if completed:
-        await service.mark_chase_notified(result.event_id)
+    await service.mark_chase_notified(result.event_id)
 
 
 async def chase_tick(context):
@@ -127,9 +131,12 @@ async def handle_chase(update, context, category, value):
                 ChaseStatus.ALREADY_RESOLVED: "Погоня уже завершена.",
                 ChaseStatus.EXPIRED: "Цель ушла от преследования.",
             }
-            await query.answer(
+            await answer_callback(
+                query,
                 messages.get(result.status, "Погоня недоступна."), show_alert=True
             )
+            if result.status in {ChaseStatus.EXPIRED, ChaseStatus.ALREADY_RESOLVED}:
+                await clear_stale_keyboard(service, update, value)
             if result.status in {
                 ChaseStatus.STARTED,
                 ChaseStatus.COMPLETED,

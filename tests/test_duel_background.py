@@ -5,8 +5,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
+from telegram.error import NetworkError
 
 import handlers.duel as duel_handlers
+from handlers.spy.jobs import retry_card_edits
 from spy_game.models import DuelWagerStatus
 from spy_game.service import SpyGameService
 from spy_game.settings import SpySettings
@@ -394,6 +396,33 @@ async def test_second_move_after_restart_frees_chat_despite_telegram_failure(con
     assert context.chat_data["duels"] == {}
     await _assert_settlement(service, duel_id, "moves", [11, 9])
     assert await _start_wager(context) != duel_id
+
+
+@pytest.mark.asyncio
+async def test_duel_progress_and_timeout_edits_recover_without_repeating_escrow(context, monkeypatch):
+    from time_utils import moscow_now
+
+    clock = [moscow_now()]
+    monkeypatch.setattr("spy_game.use_cases.duels.moscow_now", lambda: clock[0])
+    service = context.bot_data["spy_game"]
+    duel_id = await _start_wager(context)
+    accept = callback(duel_id, 2, "accept")
+    accept.callback_query.answer.side_effect = NetworkError("offline")
+    accept.callback_query.edit_message_text.side_effect = NetworkError("offline")
+    await duel_handlers.duel_callback(accept, context)
+    edit = context.bot.edit_message_text = AsyncMock()
+    clock[0] += timedelta(seconds=3)
+    await retry_card_edits(context)
+    assert edit.await_args.kwargs["reply_markup"] is not None
+    assert not await service.duels.pending_cards()
+    clock[0] = (await service.get_duel_wager(duel_id)).expires_at
+    await service.tick(now=clock[0])
+    clock[0] += timedelta(seconds=5)
+    await asyncio.gather(retry_card_edits(context), retry_card_edits(context))
+    assert edit.await_count == 2
+    assert "возвращены" in edit.await_args.kwargs["text"]
+    assert edit.await_args.kwargs["reply_markup"] is None
+    await _assert_settlement(service, duel_id, "move_timeout_no_moves", [10, 10])
 
 
 @pytest.mark.asyncio

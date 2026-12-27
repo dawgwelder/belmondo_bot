@@ -46,6 +46,7 @@ from handlers.godnoscope import (
 )
 from handlers.messages import delete_dice, parse_message, spam_gif_detector
 from handlers.roulette import ROULETTE_CALLBACK_PATTERN, roulette_callback
+from handlers.spy.jobs import retry_card_edits
 from handlers.spy.season import start_case
 from handlers.spy_game import (
     SPY_CALLBACK_PATTERN,
@@ -173,6 +174,13 @@ def _register_handlers(application, spy_settings) -> None:
             job_kwargs={"max_instances": 1, "coalesce": True},
         )
     # Drain saved results even when starting with new games disabled.
+    application.job_queue.run_repeating(
+        retry_card_edits,
+        interval=3,
+        first=1,
+        name="spy-card-edits",
+        job_kwargs={"max_instances": 1, "coalesce": True},
+    )
     application.job_queue.run_repeating(
         _deliver_mission_results,
         interval=3,

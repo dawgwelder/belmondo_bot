@@ -655,7 +655,7 @@ class SpyWebAppServer:
         except ValueError as error:
             raise web.HTTPBadRequest(text=str(error)) from error
         if result.newly_won and self.bot is not None:
-            await notifications.announce_intercept_win(self.bot, result)
+            await notifications.announce_intercept_win(self.service, self.bot, result)
         return self._json_response(presenters.intercept_game_payload(result))
 
     async def game_guess(self, request: web.Request) -> web.Response:
@@ -677,7 +677,7 @@ class SpyWebAppServer:
         except ValueError as error:
             raise web.HTTPBadRequest(text=str(error)) from error
         if result.newly_won and self.bot is not None:
-            await notifications.announce_dead_drop_win(self.bot, result)
+            await notifications.announce_dead_drop_win(self.service, self.bot, result)
         return self._json_response(presenters.dead_drop_game_payload(result))
 
     async def game_mole_accuse(self, request: web.Request) -> web.Response:
@@ -703,5 +703,5 @@ class SpyWebAppServer:
         except (TypeError, ValueError) as error:
             raise web.HTTPBadRequest(text=str(error)) from error
         if result.newly_won and self.bot is not None:
-            await notifications.announce_find_mole_win(self.bot, result)
+            await notifications.announce_find_mole_win(self.service, self.bot, result)
         return self._json_response(presenters.find_mole_game_payload(result))

@@ -5,16 +5,15 @@ import math
 from contextlib import nullcontext
 from datetime import datetime
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 from config import logger
-from spy_game.telegram_messages import compact_event_query, publish_event_result
+from spy_game.telegram_messages import answer_callback, clear_stale_keyboard, compact_event_query, deliver_result
 from spy_game.models import CooperativeStatus, DeathOperationStatus
 from spy_game.settings import AGENT_TYPES
 from time_utils import MOSCOW
 from .cleanup import schedule_menu_cleanup
 from .context import _event_lock, _service
-from .publication import show_cooperative
+from .publication import edit_progress, show_cooperative
 from .formatting import _display_name, _public_label
 
 
@@ -36,7 +35,8 @@ async def handle_cooperate(
         )
     except Exception:
         logger.exception("spy_game: cooperative operation failed event_id=%s", value)
-        await query.answer(
+        await answer_callback(
+            query,
             "Центр не принял вклад. Попробуйте ещё раз.", show_alert=True
         )
         return
@@ -59,10 +59,11 @@ async def handle_cooperate(
         answer = f"Группа в сборе. Ваша награда — {AGENT_TYPES[result.reward.agent_type].display_name} ×{amount}."
     else:
         answer = messages.get(status, "Операция недоступна.")
-    try:
-        await query.answer(answer, show_alert=True)
-    except TelegramError:
-        logger.warning("spy_game: cooperative alert failed event_id=%s", value)
+    await answer_callback(query, answer, show_alert=True)
+
+    if status is CooperativeStatus.ALREADY_RESOLVED:
+        await clear_stale_keyboard(service, update, value)
+        return
 
     # The transaction has already finished. Only serialize the Telegram edits,
     # and re-read progress under the lock so an old edit cannot restore buttons.
@@ -91,14 +92,13 @@ async def handle_cooperate(
             CooperativeStatus.ALREADY_CONTRIBUTED,
             CooperativeStatus.ALREADY_VOTED,
         }:
-            try:
-                await show_cooperative(query.edit_message_text, service, value)
-            except TelegramError:
-                logger.warning("spy_game: cooperative edit failed event_id=%s", value)
+            await edit_progress(
+                service, value, show_cooperative(query.edit_message_text, service, value)
+            )
             return
         else:
             return
-        await publish_event_result(context.bot, chat.id, query.message.message_id, text)
+        await deliver_result(service, context.bot, value, text)
 
 
 async def handle_death(
@@ -126,7 +126,8 @@ async def handle_death(
         )
     except Exception:
         logger.exception("spy_game: death operation failed event_id=%s", event_id)
-        await query.answer(
+        await answer_callback(
+            query,
             "Центр потерял связь. Состав не изменён, попробуйте ещё раз.",
             show_alert=True,
         )
@@ -139,20 +140,18 @@ async def handle_death(
                 (result.confirmation_expires_at - datetime.now(MOSCOW)).total_seconds()
             ),
         )
-        try:
-            await query.answer(
-                f"На кону вся сеть · {total}. Шанс успеха "
-                f"{service.settings.death_operation_success_percent}%. "
-                f"При провале вернётся 0. Предметы и экипировка останутся. "
-                f"Без списания до подтверждения. Осталось {seconds} с.",
-                show_alert=True,
-            )
-            logger.info(
-                "spy_death_funnel stage=display transport=legacy event_id=%s", event_id
-            )
-        except TelegramError:
-            logger.warning("spy_game: stake warning failed event_id=%s", event_id)
+        if not await answer_callback(
+            query,
+            f"На кону вся сеть · {total}. Шанс успеха "
+            f"{service.settings.death_operation_success_percent}%. "
+            f"При провале вернётся 0. Предметы и экипировка останутся. "
+            f"Без списания до подтверждения. Осталось {seconds} с.",
+            show_alert=True,
+        ):
             return
+        logger.info(
+            "spy_death_funnel stage=display transport=legacy event_id=%s", event_id
+        )
         if result.replayed:
             return
         confirmation = await context.bot.send_message(
@@ -202,10 +201,7 @@ async def handle_death(
                 f"{total_staked} агентов. Никто не вернулся."
             )
             answer = "Операция провалена. Все поставленные агенты потеряны."
-        try:
-            await query.answer(answer, show_alert=True)
-        except TelegramError:
-            logger.warning("spy_game: result alert failed event_id=%s", event_id)
+        await answer_callback(query, answer, show_alert=True)
         if result.replayed:
             return
         logger.info(
@@ -217,10 +213,10 @@ async def handle_death(
             result.status.value,
             total_staked,
         )
-        await publish_event_result(
+        await deliver_result(
+            service,
             context.bot,
-            chat.id,
-            result.event_message_id or query.message.message_id,
+            event_id,
             f"{title}\n{body}",
         )
         if (
@@ -231,18 +227,20 @@ async def handle_death(
                 query, "Ставка принята. Итог указан в сообщении операции."
             )
     elif result.status is DeathOperationStatus.STALE_CONFIRMATION:
-        await query.answer(
+        await answer_callback(
+            query,
             "Кнопка устарела или предназначена другому игроку. "
             "Проверьте ставку в сообщении операции.",
             show_alert=True,
         )
     elif result.status is DeathOperationStatus.INSUFFICIENT_AGENTS:
-        await query.answer("Для операции нужен хотя бы один агент.", show_alert=True)
+        await answer_callback(query, "Для операции нужен хотя бы один агент.", show_alert=True)
     elif result.status is DeathOperationStatus.EXPIRED:
-        await query.answer("Операция уже отменена Центром.", show_alert=True)
+        await answer_callback(query, "Операция уже отменена Центром.", show_alert=True)
         await compact_event_query(query, "⌛ Событие закрыто: время истекло.")
     elif result.status is DeathOperationStatus.ALREADY_RESOLVED:
-        await query.answer("Операция уже завершена.", show_alert=True)
+        await answer_callback(query, "Операция уже завершена.", show_alert=True)
+        await clear_stale_keyboard(service, update, event_id)
     else:
-        await query.answer("Операция недоступна.", show_alert=True)
+        await answer_callback(query, "Операция недоступна.", show_alert=True)
     return

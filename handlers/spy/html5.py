@@ -6,6 +6,7 @@ from telegram.ext import ContextTypes
 from config import logger
 from spy_game.death_mission_repository import DeathMissionRun
 from spy_game.models import DeadDropGameStatus, FindMoleGameStatus, InterceptGameStatus
+from spy_game.telegram_messages import answer_callback, clear_stale_keyboard
 from .context import _service
 from .formatting import _display_name
 
@@ -22,7 +23,8 @@ async def spy_html5_game_launch(
     if query is None:
         return
     if user is None or chat is None or message is None:
-        await query.answer(
+        await answer_callback(
+            query,
             "Запуск из inline-сообщения пока не поддерживается.",
             show_alert=True,
         )
@@ -32,7 +34,8 @@ async def spy_html5_game_launch(
         or not getattr(webapp, "game_enabled", False)
         or query.game_short_name != webapp.settings.game_short_name
     ):
-        await query.answer(
+        await answer_callback(
+            query,
             "HTML5-операция временно недоступна. Используйте текстовый вариант.",
             show_alert=True,
         )
@@ -52,13 +55,13 @@ async def spy_html5_game_launch(
             chat.id,
             message.message_id,
         )
-        await query.answer("Не удалось открыть операцию.", show_alert=True)
+        await answer_callback(query, "Не удалось открыть операцию.", show_alert=True)
         return
     if isinstance(result, DeathMissionRun):
         if result.launch_token:
-            await query.answer(url=webapp.game_launch_url(result.launch_token))
+            await answer_callback(query, url=webapp.game_launch_url(result.launch_token))
         else:
-            await query.answer("Операция уже занята или недоступна.", show_alert=True)
+            await answer_callback(query, "Операция уже занята или недоступна.", show_alert=True)
         return
     if result.status in {
         InterceptGameStatus.READY,
@@ -67,7 +70,7 @@ async def spy_html5_game_launch(
     }:
         launch_url = webapp.game_launch_url(result.launch_token)
         if launch_url:
-            await query.answer(url=launch_url)
+            await answer_callback(query, url=launch_url)
             return
     if isinstance(result.status, FindMoleGameStatus):
         messages = {
@@ -93,7 +96,10 @@ async def spy_html5_game_launch(
             InterceptGameStatus.DISABLED: "Разведсеть сейчас отключена.",
         }
         fallback = "Этот сигнал больше недоступен."
-    await query.answer(
+    await answer_callback(
+        query,
         messages.get(result.status, fallback),
         show_alert=True,
     )
+    if result.event_id and result.status.value in {"already_resolved", "expired"}:
+        await clear_stale_keyboard(service, update, result.event_id)

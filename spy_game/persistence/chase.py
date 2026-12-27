@@ -11,6 +11,7 @@ from ..seasons import entry_closed
 from ..models import ChaseResult, ChaseStatus, DropReward
 from .economy import EconomyRepository
 from .base import RepositoryComponent, RepositoryContext, _iso, _datetime
+from .delivery import queue_progress
 
 
 class ChaseRepository(RepositoryComponent):
@@ -124,6 +125,7 @@ class ChaseRepository(RepositoryComponent):
                 now_value,
             ),
         )
+        queue_progress(connection, event_id, now)
         return self.get_result(connection, event_id)
 
     def finish_event(self, connection, event_id, now_value):
@@ -201,7 +203,7 @@ class ChaseRepository(RepositoryComponent):
     def defer_notification(self, connection, event_id, retry_at):
         connection.execute(
             """UPDATE chase_rounds
-               SET next_attempt_at=max(COALESCE(next_attempt_at, ''), ?)
+               SET next_attempt_at=?
                WHERE event_id=? AND notified_at IS NULL""",
             (_iso(retry_at), event_id),
         )

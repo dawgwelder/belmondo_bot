@@ -4,7 +4,7 @@ from __future__ import annotations
 from telegram import Update
 from telegram.ext import ContextTypes
 from config import logger
-from spy_game.telegram_messages import compact_event_query, publish_event_result
+from spy_game.telegram_messages import answer_callback, clear_stale_keyboard, compact_event_query, deliver_result
 from spy_game.models import ClaimStatus, FindMoleGameStatus, InterceptStatus
 from spy_game.settings import AGENT_TYPES, ITEM_TYPES
 from .context import _service
@@ -22,7 +22,7 @@ async def handle_brief(update, context, category, value):
             "Подберите код по подсказкам о совпадениях. Попытки без ограничения до конца таймера. "
             "Первый верный код открывает тайник. Внутри может быть предмет, агенты или ничего."
         )
-    await update.callback_query.answer(text, show_alert=True)
+    await answer_callback(update.callback_query, text, show_alert=True)
 
 
 async def handle_mole(
@@ -45,7 +45,8 @@ async def handle_mole(
         )
     except Exception:
         logger.exception("spy_game: mole accusation failed event_id=%s", value)
-        await query.answer(
+        await answer_callback(
+            query,
             "Центр не принял версию. Попробуйте ещё раз.",
             show_alert=True,
         )
@@ -57,31 +58,33 @@ async def handle_mole(
             f"{item.emoji} {item.display_name} ×{result.item_reward.amount} и "
             f"{agent.emoji} {agent.display_name} ×{result.agent_reward.amount}"
         )
-        await query.answer(f"Крот раскрыт. Награда: {reward_text}", show_alert=True)
-        await publish_event_result(
+        await answer_callback(query, f"Крот раскрыт. Награда: {reward_text}", show_alert=True)
+        await deliver_result(
+            service,
             context.bot,
-            chat.id,
-            query.message.message_id,
+            value,
             f"✅ КРОТ РАСКРЫТ\n"
             f"{_public_label(user)} завершил расследование и получил {reward_text}.",
         )
     elif result.status is FindMoleGameStatus.FAILED:
-        await query.answer(
+        await answer_callback(
+            query,
             "Версия оказалась неверной. Ваша попытка завершена; остальные "
             "агенты могут продолжить.",
             show_alert=True,
         )
     elif result.status is FindMoleGameStatus.ALREADY_PLAYED:
-        await query.answer("Вы уже выдвинули финальную версию.", show_alert=True)
+        await answer_callback(query, "Вы уже выдвинули финальную версию.", show_alert=True)
     elif result.status is FindMoleGameStatus.EXPIRED:
-        await query.answer("Время расследования закончилось.", show_alert=True)
+        await answer_callback(query, "Время расследования закончилось.", show_alert=True)
         status = await service.get_chat_status(chat.id)
         if status.active_event_id != value:
             await compact_event_query(query, "⌛ Расследование: время истекло.")
     elif result.status is FindMoleGameStatus.ALREADY_RESOLVED:
-        await query.answer("Другой агент уже раскрыл крота.", show_alert=True)
+        await answer_callback(query, "Крот уже раскрыт. Расследование завершено.", show_alert=True)
+        await clear_stale_keyboard(service, update, value)
     else:
-        await query.answer("Это дело сейчас недоступно.", show_alert=True)
+        await answer_callback(query, "Это дело сейчас недоступно.", show_alert=True)
     return
 
 
@@ -102,7 +105,8 @@ async def handle_search(
         )
     except Exception:
         logger.exception("spy_game: dead drop failed event_id=%s", value)
-        await query.answer(
+        await answer_callback(
+            query,
             "Не удалось открыть тайник. Попробуйте ещё раз.", show_alert=True
         )
         return
@@ -116,7 +120,7 @@ async def handle_search(
             reward_text = f"{agent.emoji} {agent.display_name} ×{reward.amount}"
         else:
             reward_text = "тайник оказался пуст"
-        await query.answer(f"Результат: {reward_text}", show_alert=True)
+        await answer_callback(query, f"Результат: {reward_text}", show_alert=True)
         logger.info(
             "spy_event_resolved event_id=%s chat_id=%s winner_id=%s "
             "reward_type=%s reward_id=%s reward_amount=%s",
@@ -127,19 +131,20 @@ async def handle_search(
             reward.reward_id,
             reward.amount,
         )
-        await publish_event_result(
+        await deliver_result(
+            service,
             context.bot,
-            chat.id,
-            query.message.message_id,
+            value,
             f"✅ ТАЙНИК ВСКРЫТ\n{_public_label(user)} нашёл: {reward_text}.",
         )
     elif result.status is ClaimStatus.EXPIRED:
-        await query.answer("Тайник уже изъят Центром.", show_alert=True)
+        await answer_callback(query, "Тайник уже изъят Центром.", show_alert=True)
         await compact_event_query(query, "⌛ Событие закрыто: время истекло.")
     elif result.status is ClaimStatus.ALREADY_RESOLVED:
-        await query.answer("Тайник уже обыскали.", show_alert=True)
+        await answer_callback(query, "Тайник уже обыскали.", show_alert=True)
+        await clear_stale_keyboard(service, update, value)
     else:
-        await query.answer("Тайник недоступен.", show_alert=True)
+        await answer_callback(query, "Тайник недоступен.", show_alert=True)
     return
 
 
@@ -162,15 +167,17 @@ async def handle_intercept(
         )
     except Exception:
         logger.exception("spy_game: intercept failed event_id=%s", value)
-        await query.answer(
+        await answer_callback(
+            query,
             "Не удалось проверить расшифровку. Попробуйте ещё раз.",
             show_alert=True,
         )
         return
     if result.status is InterceptStatus.ALREADY_PLAYED:
-        await query.answer("Ваша попытка уже использована.", show_alert=True)
+        await answer_callback(query, "Ваша попытка уже использована.", show_alert=True)
     elif result.channel_open:
-        await query.answer(
+        await answer_callback(
+            query,
             "Ошибка. Ваша попытка завершена. Другие игроки могут продолжить.",
             show_alert=True,
         )
@@ -187,18 +194,19 @@ async def handle_intercept(
             answer = "Неверная расшифровка. Канал сменил частоту."
             title = "❌ КАНАЛ ПОТЕРЯН"
             body = f"Ответ {_public_label(user)} оказался ложным следом."
-        await query.answer(answer, show_alert=True)
-        await publish_event_result(
+        await answer_callback(query, answer, show_alert=True)
+        await deliver_result(
+            service,
             context.bot,
-            chat.id,
-            query.message.message_id,
+            value,
             f"{title}\n{body}",
         )
     elif result.status is InterceptStatus.EXPIRED:
-        await query.answer("Канал уже замолчал.", show_alert=True)
+        await answer_callback(query, "Канал уже замолчал.", show_alert=True)
         await compact_event_query(query, "⌛ Событие закрыто: время истекло.")
     elif result.status is InterceptStatus.ALREADY_RESOLVED:
-        await query.answer("Кто-то уже отправил ответ.", show_alert=True)
+        await answer_callback(query, "Кто-то уже отправил ответ.", show_alert=True)
+        await clear_stale_keyboard(service, update, value)
     else:
-        await query.answer("Этот вариант ответа недоступен.", show_alert=True)
+        await answer_callback(query, "Этот вариант ответа недоступен.", show_alert=True)
     return

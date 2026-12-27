@@ -6,6 +6,7 @@ from telegram.ext import ContextTypes
 from config import logger
 from spy_game.models import AgencyStatus, EconomyStatus, EquipmentStatus, NpcStatus
 from spy_game.settings import ITEM_TYPES
+from spy_game.telegram_messages import answer_callback, retry_edit
 from .context import _service
 from .cleanup import schedule_menu_cleanup
 from .menu_views import build_inventory_text, _inventory_keyboard
@@ -42,13 +43,15 @@ async def handle_contact(
             "spy_game: permanent contact exchange failed recipe_id=%s",
             recipe_id,
         )
-        await query.answer(
+        await answer_callback(
+            query,
             "Центр не провёл сделку. Ресурсы не изменены.",
             show_alert=True,
         )
         return
     if result.status is NpcStatus.SUCCESS:
-        await query.answer(
+        await answer_callback(
+            query,
             f"Сделка завершена: {_format_drop_reward(result.reward)}",
             show_alert=True,
         )
@@ -58,14 +61,15 @@ async def handle_contact(
             requirements.append(_format_costs(result.required_agents))
         if result.required_items:
             requirements.append(_format_item_costs(result.required_items))
-        await query.answer(
+        await answer_callback(
+            query,
             ("Нужны новые ненадетые предметы. Для сделки: " + "; ".join(requirements))[
                 :195
             ],
             show_alert=True,
         )
     else:
-        await query.answer("Эта сделка недоступна.", show_alert=True)
+        await answer_callback(query, "Эта сделка недоступна.", show_alert=True)
     return
 
 
@@ -76,9 +80,9 @@ async def handle_agency(
     chat = update.effective_chat
     service = _service(context)
     if value != "status":
-        await query.answer("Некорректный запрос службы.", show_alert=True)
+        await answer_callback(query, "Некорректный запрос службы.", show_alert=True)
         return
-    await query.answer()
+    await answer_callback(query)
     profile = await _profile_for_update(update, service)
     required_reputation = service.settings.agency_reputation_requirement(
         profile.agency_level
@@ -153,7 +157,7 @@ async def handle_agency_found(
         if expected_level < 0:
             raise ValueError
     except ValueError:
-        await query.answer("Некорректный уровень службы.", show_alert=True)
+        await answer_callback(query, "Некорректный уровень службы.", show_alert=True)
         return
     try:
         result = await service.found_agency(
@@ -165,18 +169,20 @@ async def handle_agency_found(
         )
     except Exception:
         logger.exception("spy_game: agency founding failed user_id=%s", user.id)
-        await query.answer(
+        await answer_callback(
+            query,
             "Центр не зарегистрировал службу. Ресурсы не изменены.",
             show_alert=True,
         )
         return
     if result.status is AgencyStatus.SUCCESS:
-        await query.answer(
+        await answer_callback(
+            query,
             f"Разведслужба уровня {result.agency_level} создана.",
             show_alert=True,
         )
         try:
-            await query.edit_message_reply_markup(reply_markup=None)
+            await retry_edit(query.edit_message_reply_markup, reply_markup=None)
         except Exception:
             logger.warning("spy_game: agency confirmation keyboard remained")
         await _send_temporary_rich(
@@ -198,27 +204,30 @@ async def handle_agency_found(
             ),
         )
     elif result.status is AgencyStatus.INSUFFICIENT_RESOURCES:
-        await query.answer(
+        await answer_callback(
+            query,
             f"Нужно: репутация {result.required_reputation}; "
             f"{_format_costs(result.required_agents)}.",
             show_alert=True,
         )
     elif result.status is AgencyStatus.STALE:
-        await query.answer(
+        await answer_callback(
+            query,
             "Досье изменилось. Откройте условия службы заново.",
             show_alert=True,
         )
     elif result.status is AgencyStatus.MAX_LEVEL:
-        await query.answer("Максимальный уровень уже достигнут.", show_alert=True)
+        await answer_callback(query, "Максимальный уровень уже достигнут.", show_alert=True)
     else:
-        await query.answer("Создание службы сейчас недоступно.", show_alert=True)
+        await answer_callback(query, "Создание службы сейчас недоступно.", show_alert=True)
     return
 
 
 async def _refresh_inventory(update, context, service):
     try:
         inventory = await service.get_inventory(update.effective_user.id)
-        await update.callback_query.edit_message_text(
+        await retry_edit(
+            update.callback_query.edit_message_text,
             text=build_inventory_text(inventory),
             reply_markup=_inventory_keyboard(inventory),
         )
@@ -245,17 +254,18 @@ async def handle_equip(
     )
     if result.status is EquipmentStatus.SUCCESS:
         item = ITEM_TYPES[result.item_type]
-        await query.answer(
+        await answer_callback(
+            query,
             f"{item.display_name} установлен в слот {result.slot}.",
             show_alert=True,
         )
         await _refresh_inventory(update, context, service)
     elif result.status is EquipmentStatus.NO_FREE_SLOT:
-        await query.answer("Все слоты заняты.", show_alert=True)
+        await answer_callback(query, "Все слоты заняты.", show_alert=True)
     elif result.status is EquipmentStatus.ALREADY_EQUIPPED:
-        await query.answer("Этот предмет уже экипирован.", show_alert=True)
+        await answer_callback(query, "Этот предмет уже экипирован.", show_alert=True)
     else:
-        await query.answer("Предмет нельзя экипировать.", show_alert=True)
+        await answer_callback(query, "Предмет нельзя экипировать.", show_alert=True)
     return
 
 
@@ -270,11 +280,11 @@ async def handle_unequip(
     try:
         slot = int(slot_text)
     except ValueError:
-        await query.answer("Некорректный слот.", show_alert=True)
+        await answer_callback(query, "Некорректный слот.", show_alert=True)
         return
     if expected_item_type not in ITEM_TYPES:
         # Older keyboards only carry a slot, so they cannot authorize removal.
-        await query.answer("Кнопка устарела. Проверьте снаряжение.", show_alert=True)
+        await answer_callback(query, "Кнопка устарела. Проверьте снаряжение.", show_alert=True)
         await _refresh_inventory(update, context, service)
         return
     result = await service.unequip_item(
@@ -284,13 +294,13 @@ async def handle_unequip(
         expected_item_type=expected_item_type,
     )
     if result.status is EquipmentStatus.SUCCESS:
-        await query.answer("Предмет снят. Оставшийся ресурс сохранён.", show_alert=True)
+        await answer_callback(query, "Предмет снят. Оставшийся ресурс сохранён.", show_alert=True)
     elif result.status is EquipmentStatus.NOT_EQUIPPED:
-        await query.answer("Этот слот уже пуст.", show_alert=True)
+        await answer_callback(query, "Этот слот уже пуст.", show_alert=True)
     elif result.status is EquipmentStatus.STALE:
-        await query.answer("Снаряжение изменилось. Проверьте новый список.", show_alert=True)
+        await answer_callback(query, "Снаряжение изменилось. Проверьте новый список.", show_alert=True)
     else:
-        await query.answer("Не удалось снять предмет.", show_alert=True)
+        await answer_callback(query, "Не удалось снять предмет.", show_alert=True)
         return
     await _refresh_inventory(update, context, service)
 
@@ -307,7 +317,7 @@ async def handle_prestige(
         if expected_reputation < 0:
             raise ValueError
     except ValueError:
-        await query.answer("Некорректный уровень репутации.", show_alert=True)
+        await answer_callback(query, "Некорректный уровень репутации.", show_alert=True)
         return
     try:
         result = await service.increase_reputation(
@@ -319,13 +329,15 @@ async def handle_prestige(
         )
     except Exception:
         logger.exception("spy_game: prestige failed user_id=%s", user.id)
-        await query.answer(
+        await answer_callback(
+            query,
             "Центр не подтвердил повышение. Попробуйте ещё раз.",
             show_alert=True,
         )
         return
     if result.status is EconomyStatus.SUCCESS:
-        await query.answer(
+        await answer_callback(
+            query,
             f"Репутация повышена до {result.reputation}.", show_alert=True
         )
         logger.info(
@@ -335,14 +347,16 @@ async def handle_prestige(
         )
         await _send_menu(update, context)
     elif result.status is EconomyStatus.INSUFFICIENT_RESOURCES:
-        await query.answer(
+        await answer_callback(
+            query,
             "Для повышения нужно: " + _format_costs(result.required),
             show_alert=True,
         )
     elif result.status is EconomyStatus.STALE:
-        await query.answer(
+        await answer_callback(
+            query,
             "Досье уже изменилось. Откройте свежее меню.", show_alert=True
         )
     else:
-        await query.answer("Повышение сейчас недоступно.", show_alert=True)
+        await answer_callback(query, "Повышение сейчас недоступно.", show_alert=True)
     return

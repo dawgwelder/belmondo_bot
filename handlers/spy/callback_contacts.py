@@ -4,7 +4,7 @@ from __future__ import annotations
 from telegram import Update
 from telegram.ext import ContextTypes
 from config import logger
-from spy_game.telegram_messages import compact_event_query, publish_event_result
+from spy_game.telegram_messages import answer_callback, clear_stale_keyboard, compact_event_query, deliver_result
 from spy_game.models import EconomyStatus, NpcStatus
 from spy_game.settings import AGENT_TYPES, ITEM_TYPES
 from .context import _service
@@ -30,7 +30,8 @@ async def handle_npc(
         )
     except Exception:
         logger.exception("spy_game: NPC interaction failed event_id=%s", value)
-        await query.answer(
+        await answer_callback(
+            query,
             "Специальный канал прервался. Ресурсы не изменены.",
             show_alert=True,
         )
@@ -47,11 +48,11 @@ async def handle_npc(
             reward_text = (
                 f"{definition.emoji} {definition.display_name} ×{reward.amount}"
             )
-        await query.answer(f"Сделка завершена: {reward_text}", show_alert=True)
-        await publish_event_result(
+        await answer_callback(query, f"Сделка завершена: {reward_text}", show_alert=True)
+        await deliver_result(
+            service,
             context.bot,
-            chat.id,
-            query.message.message_id,
+            value,
             f"✅ СПЕЦИАЛЬНАЯ СДЕЛКА\n{_public_label(user)} получил: {reward_text}.",
         )
     elif result.status is NpcStatus.INSUFFICIENT_RESOURCES:
@@ -60,19 +61,21 @@ async def handle_npc(
             requirements.append(_format_costs(result.required_agents))
         if result.required_items:
             requirements.append(_format_item_costs(result.required_items))
-        await query.answer(
+        await answer_callback(
+            query,
             ("Нужны новые ненадетые предметы. Для сделки: " + "; ".join(requirements))[
                 :195
             ],
             show_alert=True,
         )
     elif result.status is NpcStatus.EXPIRED:
-        await query.answer("Специальный канал уже закрыт.", show_alert=True)
+        await answer_callback(query, "Специальный канал уже закрыт.", show_alert=True)
         await compact_event_query(query, "⌛ Событие закрыто: время истекло.")
     elif result.status is NpcStatus.ALREADY_RESOLVED:
-        await query.answer("Другой агент уже завершил сделку.", show_alert=True)
+        await answer_callback(query, "Сделка уже завершена.", show_alert=True)
+        await clear_stale_keyboard(service, update, value)
     else:
-        await query.answer("Эта сделка недоступна.", show_alert=True)
+        await answer_callback(query, "Эта сделка недоступна.", show_alert=True)
     return
 
 
@@ -95,13 +98,15 @@ async def handle_exchange(
         )
     except Exception:
         logger.exception("spy_game: exchange failed event_id=%s", value)
-        await query.answer(
+        await answer_callback(
+            query,
             "Куратор не подтвердил обмен. Попробуйте ещё раз.", show_alert=True
         )
         return
     if result.status is EconomyStatus.SUCCESS:
         agent = AGENT_TYPES[result.reward.agent_type]
-        await query.answer(
+        await answer_callback(
+            query,
             f"Обмен завершён: {agent.display_name} ×{result.reward.amount}",
             show_alert=True,
         )
@@ -114,25 +119,27 @@ async def handle_exchange(
             result.reward.agent_type,
             result.reward.amount,
         )
-        await publish_event_result(
+        await deliver_result(
+            service,
             context.bot,
-            chat.id,
-            query.message.message_id,
+            value,
             f"✅ ОБМЕН ЗАВЕРШЁН\n"
             f"{_public_label(user)} первым предъявил ресурсы.\n"
             f"Новый агент: {agent.emoji} {agent.display_name} "
             f"×{result.reward.amount}\nКуратор закрыл дипломат.",
         )
     elif result.status is EconomyStatus.INSUFFICIENT_RESOURCES:
-        await query.answer(
+        await answer_callback(
+            query,
             "Для обмена нужно: " + _format_costs(result.required),
             show_alert=True,
         )
     elif result.status is EconomyStatus.EXPIRED:
-        await query.answer("Куратор уже ушёл.", show_alert=True)
+        await answer_callback(query, "Куратор уже ушёл.", show_alert=True)
         await compact_event_query(query, "⌛ Встреча с куратором: время истекло.")
     elif result.status is EconomyStatus.ALREADY_RESOLVED:
-        await query.answer("Другой агент уже завершил обмен.", show_alert=True)
+        await answer_callback(query, "Обмен уже завершён.", show_alert=True)
+        await clear_stale_keyboard(service, update, value)
     else:
-        await query.answer("Этот обмен недоступен.", show_alert=True)
+        await answer_callback(query, "Этот обмен недоступен.", show_alert=True)
     return

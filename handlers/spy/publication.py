@@ -9,6 +9,7 @@ from telegram.ext import ContextTypes
 from config import logger
 from spy_game.models import RecruitmentProgress, SpawnEvent
 from spy_game.service import SpyGameService
+from spy_game.telegram_messages import deliver_result, edit_retry_delay
 from spy_game.settings import (
     DEFAULT_HANDLER_RECIPES,
     DEFAULT_INTERCEPT_SCENARIOS,
@@ -79,37 +80,41 @@ async def publish_and_attach(
     return True
 
 
-async def _edit_recruitment_progress(
-    context: ContextTypes.DEFAULT_TYPE,
-    query,
-    service: SpyGameService,
-    event_id: str,
-) -> None:
+async def edit_progress(service, event_id, edit):
+    try:
+        await asyncio.wait_for(edit, timeout=10)
+    except BadRequest as error:
+        if "message is not modified" not in str(error).lower():
+            logger.warning("spy_game: progress rejected event_id=%s", event_id)
+    except Forbidden:
+        logger.warning("spy_game: progress inaccessible event_id=%s", event_id)
+    except Exception as error:
+        logger.warning(
+            "spy_game: progress retry event_id=%s error=%s", event_id, type(error).__name__
+        )
+        await service.defer_event_delivery(event_id, "progress", edit_retry_delay(error))
+        return
+    await service.complete_event_delivery(event_id, "progress")
+
+
+async def edit_recruitment(context, service, event_id, write, source=None):
+    progress = await service.get_recruitment_progress(event_id)
+    if progress is None:
+        return
+    text = _recruitment_message_text(source or "Обнаружены потенциальные связные.", progress)
+    if progress.completed and progress.claims >= progress.required_claims:
+        await deliver_result(service, context.bot, event_id, text)
+        return
+    await edit_progress(
+        service, event_id,
+        write(text=text, reply_markup=None if progress.completed else _claim_keyboard(event_id)),
+    )
+
+
+async def _edit_recruitment_progress(context, query, service, event_id):
     async with _event_lock(context, event_id):
-        progress = await service.get_recruitment_progress(event_id)
-        if progress is None:
-            return
-        current_text = getattr(getattr(query, "message", None), "text", None)
-        source = current_text or "Обнаружены потенциальные связные."
-        reply_markup = None if progress.completed else _claim_keyboard(event_id)
-        try:
-            await query.edit_message_text(
-                text=_recruitment_message_text(source, progress),
-                reply_markup=reply_markup,
-            )
-        except Exception:
-            logger.warning(
-                "spy_game: recruitment progress edit failed event_id=%s",
-                event_id,
-            )
-            if progress.completed:
-                try:
-                    await query.edit_message_reply_markup(reply_markup=None)
-                except Exception:
-                    logger.warning(
-                        "spy_game: recruitment keyboard remained event_id=%s",
-                        event_id,
-                    )
+        source = getattr(getattr(query, "message", None), "text", None)
+        await edit_recruitment(context, service, event_id, query.edit_message_text, source)
 
 
 async def show_cooperative(write, service, event_id, **kwargs):

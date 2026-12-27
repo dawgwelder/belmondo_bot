@@ -417,9 +417,34 @@ class SpyGameService(UseCases):
             immediate=True,
         )
 
-    async def mark_event_closed(self, event_id: str) -> None:
+    async def pending_card_edits(self):
+        return await self.database.read(lambda c: delivery.pending_edits(c, moscow_now()))
+
+    async def pending_closures(self):
+        return await self.database.read(
+            lambda c: delivery.pending_closures(c, moscow_iso(moscow_now()))
+        )
+
+    async def is_closed_card(self, event_id, chat_id, message_id):
+        return await self.database.read(
+            lambda c: c.execute(
+                """SELECT 1 FROM game_events e WHERE e.id=? AND e.chat_id=? AND e.message_id=?
+                   AND e.status!='active' AND NOT EXISTS (
+                       SELECT 1 FROM event_delivery WHERE event_id=e.id
+                   )""",
+                (event_id, chat_id, message_id),
+            ).fetchone() is not None
+        )
+
+    async def claim_event_result(self, event_id: str, text: str | None):
+        return await self.database.transaction(
+            lambda c: delivery.claim_result(c, event_id, text, moscow_now()),
+            immediate=True,
+        )
+
+    async def complete_event_delivery(self, event_id: str, kind: str) -> None:
         await self.database.transaction(
-            lambda c: delivery.complete(c, event_id, "close"),
+            lambda c: delivery.complete(c, event_id, kind),
             immediate=True,
         )
 
