@@ -124,9 +124,10 @@ async def _close_event(context, service, expired):
             await asyncio.wait_for(
                 _edit_expired(context.bot, expired, text), timeout=15
             )
-        except Forbidden:
+        except (Forbidden, BadRequest) as error:
             logger.warning(
-                "spy_game: cannot edit inaccessible chat event_id=%s", expired.event_id
+                "spy_game: closure unavailable event_id=%s error=%s",
+                expired.event_id, type(error).__name__,
             )
         except Exception as error:
             logger.warning(
