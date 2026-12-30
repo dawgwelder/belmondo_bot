@@ -4,14 +4,15 @@ import asyncio
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+import const
 import handlers.content as content
 import media_assets
 import triggers
-from processors import media, process_special_commands
+from processors import media, process_special_commands, squad
 from time_utils import MOSCOW
 
 
@@ -245,3 +246,41 @@ async def test_goblin_pasta_keeps_markdown(chat, monkeypatch):
     kwargs = context.bot.send_message.await_args.kwargs
     assert kwargs["parse_mode"] == "markdown"
     assert kwargs["text"] == pasta
+
+
+def squad_cast(chat, monkeypatch, text):
+    update, context = chat
+    monkeypatch.setattr(const, "men_squad", [42])
+    update.message.from_user = SimpleNamespace(id=42)
+    update.message.text = text
+    context.application = SimpleNamespace(create_task=Mock())
+    send_chant = Mock()
+    monkeypatch.setattr(squad, "_send_chant", send_chant)
+    return update, context, send_chant
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "count"), [("нахуй баб 25", 10), ("нахуй баб 3", 3)]
+)
+async def test_squad_chant_reads_the_whole_number(chat, monkeypatch, text, count):
+    update, context, send_chant = squad_cast(chat, monkeypatch, text)
+    await squad.process_men_squad_message(update, context)
+    send_chant.assert_called_once_with(context.bot, 1, count)
+    context.application.create_task.assert_called_once_with(
+        send_chant.return_value, update=update
+    )
+    context.bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_squad_chant_without_number_reports_bad_cast(chat, monkeypatch):
+    update, context, send_chant = squad_cast(chat, monkeypatch, "нахуй баб")
+    await squad.process_men_squad_message(update, context)
+    context.bot.send_message.assert_awaited_once()
+    assert (
+        context.bot.send_message.await_args.kwargs["text"]
+        == "Ты неправильно накастовал, дебил"
+    )
+    send_chant.assert_not_called()
+    context.application.create_task.assert_not_called()
