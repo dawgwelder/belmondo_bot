@@ -43,9 +43,9 @@ async def tldr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
     chat_id = update.effective_chat.id
     command_message_id = update.message.message_id
-    placeholder = None
     text = ""
     history = []
+    failure: str | None = None
 
     async with _animated_placeholder(
         update, context, _TLDR_PLACEHOLDER, log_prefix="tldr"
@@ -63,57 +63,33 @@ async def tldr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.warning(
                 "tldr: Telethon history fetch failed chat_id=%s", chat_id
             )
-            await _fail_placeholder(
-                context,
-                placeholder,
-                chat_id,
-                "Не удалось прочитать историю чата. Проверьте сессию Telethon.",
-                log_prefix="tldr",
-            )
-            return
+            failure = "Не удалось прочитать историю чата. Проверьте сессию Telethon."
 
-        if not history:
-            await _fail_placeholder(
-                context,
-                placeholder,
-                chat_id,
-                "В выбранном окне нет текстовых сообщений для суммаризации.",
-                log_prefix="tldr",
-            )
-            return
+        if failure is None and not history:
+            failure = "В выбранном окне нет текстовых сообщений для суммаризации."
 
-        messages = build_tldr_messages(format_history_for_prompt(history))
+        if failure is None:
+            messages = build_tldr_messages(format_history_for_prompt(history))
 
-        try:
-            text = await _generate_text(messages)
-        except IncompleteStreamError:
-            await _fail_placeholder(
-                context, placeholder, chat_id,
-                "Модель не закончила сводку. Попробуйте уменьшить число сообщений.",
-                log_prefix="tldr",
-            )
-            return
-        except Exception:
-            logger.warning("tldr: LLM API error")
-            await _fail_placeholder(
-                context,
-                placeholder,
-                chat_id,
-                "Не удалось сгенерировать сводку. Попробуйте позже.",
-                log_prefix="tldr",
-            )
-            return
+            try:
+                text = await _generate_text(messages)
+            except IncompleteStreamError:
+                failure = "Модель не закончила сводку. Попробуйте уменьшить число сообщений."
+            except Exception:
+                logger.warning("tldr: LLM API error")
+                failure = "Не удалось сгенерировать сводку. Попробуйте позже."
+            else:
+                if not (text or "").strip():
+                    logger.warning("tldr: empty model response")
+                    failure = "Пустой ответ модели. Попробуйте ещё раз."
 
-        if not (text or "").strip():
-            logger.warning("tldr: empty model response")
-            await _fail_placeholder(
-                context,
-                placeholder,
-                chat_id,
-                "Пустой ответ модели. Попробуйте ещё раз.",
-                log_prefix="tldr",
-            )
-            return
+    # Report errors only after the animation task has stopped, so a late
+    # frame cannot overwrite the error text.
+    if failure is not None:
+        await _fail_placeholder(
+            context, placeholder, chat_id, failure, log_prefix="tldr"
+        )
+        return
 
     header = ""
     if clamped:
