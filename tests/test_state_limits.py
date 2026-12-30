@@ -41,3 +41,16 @@ async def test_membership_cache_per_bot_master_and_chat(monkeypatch):
     clock = 60
     assert not await guards._is_master_in_chat(1, 2, ctx)
     assert len(ctx.bot_data["master_membership"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_membership_lookup_failure_is_not_cached(monkeypatch):
+    monkeypatch.setattr(guards, "time", SimpleNamespace(monotonic=lambda: 0))
+    member = AsyncMock(
+        side_effect=[RuntimeError("network"), SimpleNamespace(status="member")]
+    )
+    ctx = SimpleNamespace(bot_data={}, bot=SimpleNamespace(get_chat_member=member))
+    assert not await guards._is_master_in_chat(1, 2, ctx)
+    assert ctx.bot_data["master_membership"] == {}
+    assert await guards._is_master_in_chat(1, 2, ctx)
+    assert member.await_count == 2
