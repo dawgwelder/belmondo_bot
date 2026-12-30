@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
-from telegram.error import BadRequest, NetworkError, RetryAfter
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from handlers.spy import chase as adapter
 from spy_game.service import SpyGameService
@@ -45,6 +45,28 @@ async def test_chase_missing_message_fallback_is_delivered_once(pending_chase, e
 
     context.bot.edit_message_text.assert_awaited_once()
     context.bot.send_message.assert_awaited_once_with(chat_id=result.chat_id, text=adapter.chase_text(result))
+    assert await service.settle_chases() == ()
+    assert (await service.get_agents(1))[0].amount == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [BadRequest("Chat not found"), Forbidden("bot was kicked")])
+async def test_chase_rejected_result_is_terminal(pending_chase, error):
+    service, event_id, context, clock = pending_chase
+    context.bot.edit_message_text.side_effect = error
+
+    await adapter.chase_tick(context)
+
+    assert (
+        await service.database.read(
+            lambda c: c.execute("SELECT notified_at FROM chase_rounds WHERE event_id=?", (event_id,)).fetchone()[0]
+        )
+        is not None
+    )
+    clock[0] += timedelta(seconds=61)
+    await adapter.chase_tick(context)
+    context.bot.edit_message_text.assert_awaited_once()
+    context.bot.send_message.assert_not_awaited()
     assert await service.settle_chases() == ()
     assert (await service.get_agents(1))[0].amount == 1
 
