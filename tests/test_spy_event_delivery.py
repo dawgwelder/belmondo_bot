@@ -346,6 +346,33 @@ async def test_shared_expiry_before_tick_is_retried_across_restart(
 
 
 @pytest.mark.asyncio
+async def test_rejected_closure_is_terminal(delivery):
+    game, context, clock = delivery
+    event = (await game.manual_spawn(CHAT_ID, event_type="intercept")).event
+    assert await game.attach_message(event.event_id, 77)
+    clock[0] = event.expires_at + timedelta(seconds=1)
+    edit = context.bot.edit_message_text
+    markup = context.bot.edit_message_reply_markup
+    edit.side_effect = BadRequest("Message can't be edited")
+    markup.side_effect = BadRequest("Message can't be edited")
+
+    await jobs.spy_game_tick(context)
+
+    assert edit.await_count == 1
+    assert markup.await_count == 1
+    assert (
+        await game.database.read(
+            lambda c: c.execute("SELECT COUNT(*) FROM event_delivery").fetchone()[0]
+        )
+        == 0
+    )
+    clock[0] += timedelta(seconds=10)
+    await jobs.retry_card_edits(context)
+    assert edit.await_count == 1
+    assert markup.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_personal_timeout_keeps_shared_keyboard(delivery):
     game, context, clock = delivery
     event = (await game.manual_spawn(CHAT_ID, event_type="intercept")).event

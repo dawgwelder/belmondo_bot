@@ -21,6 +21,7 @@ from .telegram_messages import edit_retry_delay
 
 
 logger = logging.getLogger("Belmondo Logger")
+_MAX_RESULT_ATTEMPTS = 30  # about half an hour at the 60 s lease
 ERRORS = {
     "DISABLED": "Игра отключена. Зарезервированный отряд возвращён.",
     "STALE_STAKE": "Состав изменился. Проверьте новую ставку и подтвердите заново.",
@@ -460,8 +461,10 @@ async def publish_pending(service, bot):
                 elif "message to edit not found" in reason or "message can't be edited" in reason:
                     delivered = False
                 else:
-                    logger.warning("death_result_edit_failed run_id=%s", run_id)
-                    continue
+                    logger.warning(
+                        "death_result_edit_failed run_id=%s error=%s", run_id, type(error).__name__
+                    )
+                    delivered = False
             except (NetworkError, RetryAfter, OSError, asyncio.TimeoutError) as error:
                 delay = edit_retry_delay(error)
                 await service.database.transaction(
@@ -475,8 +478,18 @@ async def publish_pending(service, bot):
                 if isinstance(error, RetryAfter):
                     return
                 continue
-            except Exception:
-                logger.warning("death_result_edit_failed run_id=%s", run_id)
+            except Exception as error:
+                logger.warning(
+                    "death_result_edit_failed run_id=%s error=%s", run_id, type(error).__name__
+                )
+                await service.database.transaction(
+                    lambda c: c.execute(
+                        "UPDATE death_mission_outbox SET unavailable_at=?, next_attempt_at=NULL "
+                        "WHERE run_id=? AND attempts>=?",
+                        (iso(moscow_now()), run_id, _MAX_RESULT_ATTEMPTS),
+                    ),
+                    immediate=True,
+                )
                 continue
             if not delivered:
                 logger.warning("death_result_unavailable run_id=%s", run_id)

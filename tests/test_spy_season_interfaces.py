@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 from aiohttp import web
-from telegram.error import BadRequest, Forbidden, TimedOut
+from telegram.error import BadRequest, Forbidden, RetryAfter, TimedOut
 
 from handlers.spy import season as telegram_season
 from handlers.spy.callbacks import spy_callback
@@ -193,6 +193,38 @@ async def test_weekly_edit_not_modified_is_terminal(context):
     await telegram_season.publish_week(context)
     await telegram_season.publish_week(context)
     context.bot.edit_message_text.assert_awaited_once()
+    assert context.bot.send_message.await_count == 2
+
+
+async def test_weekly_edit_rejection_backs_off_for_an_hour(context):
+    await telegram_season.publish_week(context)
+    await press(context, "spy:s2:1_noise")
+    edit = context.bot.edit_message_text
+    edit.side_effect = Forbidden("kicked")
+    await telegram_season.publish_week(context)
+    assert edit.await_count == 1
+    context.clock.now += timedelta(minutes=10)
+    await telegram_season.publish_week(context)
+    assert edit.await_count == 1
+    context.clock.now += timedelta(minutes=51)
+    await telegram_season.publish_week(context)
+    assert edit.await_count == 2
+    assert context.bot.send_message.await_count == 2
+
+
+async def test_weekly_edit_flood_limit_waits_for_retry_after(context):
+    await telegram_season.publish_week(context)
+    await press(context, "spy:s2:1_noise")
+    edit = context.bot.edit_message_text
+    edit.side_effect = RetryAfter(300)
+    await telegram_season.publish_week(context)
+    assert edit.await_count == 1
+    context.clock.now += timedelta(seconds=299)
+    await telegram_season.publish_week(context)
+    assert edit.await_count == 1
+    context.clock.now += timedelta(seconds=1)
+    await telegram_season.publish_week(context)
+    assert edit.await_count == 2
     assert context.bot.send_message.await_count == 2
 
 

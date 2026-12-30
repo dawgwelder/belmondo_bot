@@ -2,7 +2,7 @@
 import asyncio
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.error import BadRequest, NetworkError, RetryAfter
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from config import logger
 from spy_game.chase_rules import CHASE_SECONDS
@@ -80,11 +80,16 @@ async def render_chase(context, service, result):
                 )
             else:
                 raise
+    except (BadRequest, Forbidden) as error:
+        # A rejected edit will be rejected again; keep the payout, drop the card.
+        logger.warning(
+            "spy_chase: result unavailable event_id=%s error=%s",
+            result.event_id, type(error).__name__,
+        )
     except (NetworkError, RetryAfter, OSError, asyncio.TimeoutError) as error:
-        if not isinstance(error, BadRequest):
-            await service.defer_chase_notification(
-                result.event_id, moscow_now() + edit_retry_delay(error)
-            )
+        await service.defer_chase_notification(
+            result.event_id, moscow_now() + edit_retry_delay(error)
+        )
         raise
     await service.mark_chase_notified(result.event_id)
 
