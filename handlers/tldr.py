@@ -59,9 +59,11 @@ async def tldr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 ),
                 before_date=update.message.date,
             )
-        except Exception:
+        except Exception as exc:
             logger.warning(
-                "tldr: Telethon history fetch failed chat_id=%s", chat_id
+                "tldr: Telethon history fetch failed chat_id=%s error=%s",
+                chat_id,
+                type(exc).__name__,
             )
             failure = "Не удалось прочитать историю чата. Проверьте сессию Telethon."
 
@@ -75,8 +77,8 @@ async def tldr(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 text = await _generate_text(messages)
             except IncompleteStreamError:
                 failure = "Модель не закончила сводку. Попробуйте уменьшить число сообщений."
-            except Exception:
-                logger.warning("tldr: LLM API error")
+            except Exception as exc:
+                logger.warning("tldr: LLM API error error=%s", type(exc).__name__)
                 failure = "Не удалось сгенерировать сводку. Попробуйте позже."
             else:
                 if not (text or "").strip():

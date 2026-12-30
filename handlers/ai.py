@@ -137,8 +137,10 @@ async def _process_ai_response(update, context) -> None:
         chat_deque.extend((current, {"role": "assistant", "content": text}))
         logger.info("AI response sent length=%s", len(text))
 
-    except Exception:
-        logger.warning("process_ai_response: AI generation failed")
+    except Exception as error:
+        logger.warning(
+            "process_ai_response: AI generation failed error=%s", type(error).__name__
+        )
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
             reply_to_message_id=update.message.message_id,
@@ -642,8 +644,10 @@ async def ai_horoscope(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                         {"role": "user", "content": prompt},
                     ]
                     cache.save(today, await _generate_text(messages))
-            except Exception:
-                logger.warning("ai_horoscope: generation failed")
+            except Exception as error:
+                logger.warning(
+                    "ai_horoscope: generation failed error=%s", type(error).__name__
+                )
                 await _fail_placeholder(
                     context, placeholder, update.effective_chat.id,
                     "Не удалось сгенерировать гороскоп. Попробуйте позже.",
@@ -714,8 +718,8 @@ async def tarot(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             update, context, tarot_frames, log_prefix="tarot"
         ) as placeholder:
             text = await _generate_text(request)
-    except Exception:
-        logger.warning("tarot: API error")
+    except Exception as error:
+        logger.warning("tarot: API error error=%s", type(error).__name__)
         await _fail_placeholder(
             context,
             placeholder,
@@ -827,8 +831,8 @@ async def magic_prediction_callback(
 
     try:
         text = await _generate_text(_build_magic_prediction_messages(luck_level))
-    except Exception:
-        logger.warning("magic_prediction: API error")
+    except Exception as error:
+        logger.warning("magic_prediction: API error error=%s", type(error).__name__)
         try:
             await query.edit_message_text(
                 text="Не удалось сгенерировать предсказание. Попробуйте позже.",

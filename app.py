@@ -33,6 +33,7 @@ from handlers.content import (
     show_holidays,
 )
 from handlers.duel import DUEL_CALLBACK_PATTERN, duel, duel_callback, duel_cancel
+from handlers.errors import on_error
 from handlers.games import (
     GAME_CALLBACK_PATTERN,
     game,
@@ -154,6 +155,7 @@ def _register_handlers(application, spy_settings) -> None:
 
     for handler in _build_callback_handlers():
         application.add_handler(handler)
+    application.add_error_handler(on_error)
 
     if application.job_queue is None:
         raise RuntimeError("Spy Game requires python-telegram-bot JobQueue")

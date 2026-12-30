@@ -183,6 +183,7 @@ async def test_disabled_app_schedules_cleanup_for_unexpired_duel(tmp_path, monke
         bot=Mock(),
         job_queue=Mock(),
         add_handler=Mock(),
+        add_error_handler=Mock(),
         initialize=AsyncMock(),
         start=AsyncMock(),
         stop=AsyncMock(),

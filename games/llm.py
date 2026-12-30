@@ -82,6 +82,8 @@ async def request_json(
             validated = validator(payload)
             if validated is not None:
                 return validated
-        except Exception:
-            logger.warning("games.llm: failed attempt=%s", attempt)
+        except Exception as error:
+            logger.warning(
+                "games.llm: failed attempt=%s error=%s", attempt, type(error).__name__
+            )
     return None
