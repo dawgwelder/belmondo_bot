@@ -1,5 +1,5 @@
 """Group broadcasts never render personal clues. DM and Mini App share a single file."""
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -7,7 +7,7 @@ from telegram.error import BadRequest, Forbidden, RetryAfter
 
 from config import logger
 from spy_game.webapp_auth import chat_handle
-from spy_game.telegram_messages import answer_callback, retry_edit
+from spy_game.telegram_messages import answer_callback, edit_retry_delay, retry_edit
 from .context import _service
 from .formatting import LEGACY_MARKS, _display_name
 from .transport import _send_temporary_rich
@@ -135,7 +135,15 @@ async def publish_week(context):
                 message = await _publish(context.bot, chat, message, text, plain)
             await service.save_post(chat, week, message, text)
         except (BadRequest, Forbidden, RetryAfter) as error:
-            await service.post_rejected(chat, week)
+            delay = None
+            if message:
+                # A refused edit is refused again; back off instead of the 2-minute lease.
+                delay = (
+                    edit_retry_delay(error)
+                    if isinstance(error, RetryAfter)
+                    else timedelta(hours=1)
+                )
+            await service.post_rejected(chat, week, delay)
             logger.warning(
                 "spy_game: weekly publication rejected week=%s error=%s", week, type(error).__name__
             )

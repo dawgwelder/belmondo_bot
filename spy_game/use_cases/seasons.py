@@ -199,13 +199,18 @@ class SeasonUseCases(UseCases):
 
         return await self.database.transaction(save, immediate=True)
 
-    async def post_rejected(self, chat, week):
-        await self.database.transaction(
-            lambda c: c.execute(
-                "UPDATE season_posts SET sending=0 WHERE chat_id=? AND week=?", (chat, week)
-            ).rowcount,
-            immediate=True,
-        )
+    async def post_rejected(self, chat, week, delay=None):
+        def reject(c):
+            if delay is None:
+                return c.execute(
+                    "UPDATE season_posts SET sending=0 WHERE chat_id=? AND week=?", (chat, week)
+                ).rowcount
+            return c.execute(
+                "UPDATE season_posts SET sending=0,next_attempt_at=? WHERE chat_id=? AND week=?",
+                (moscow_iso(moscow_now() + delay), chat, week),
+            ).rowcount
+
+        await self.database.transaction(reject, immediate=True)
 
     async def save_post(self, chat, week, message, text):
         await self.database.transaction(
