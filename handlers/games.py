@@ -1004,7 +1004,3 @@ async def game_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 _remove_game(context, game)
                 response = f"{title} отменена. Гейм-мастер закрывает дело."
     await update.message.reply_text(response)
-
-
-game_round_timeout = llm_game_timeout
-game_lobby_timeout = llm_game_timeout
