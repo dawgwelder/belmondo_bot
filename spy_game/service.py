@@ -219,16 +219,18 @@ class SpyGameService(UseCases):
 
     async def tick(self, *, now: datetime | None = None) -> TickResult:
         current = now or moscow_now()
-        await self.database.transaction(
-            lambda connection: self.duel_repository.reconcile(connection, current),
-            immediate=True,
-        )
-        await self.database.transaction(
-            lambda connection: self.repository.death_mission.reconcile(
-                connection, current
-            ),
-            immediate=True,
-        )
+        # Housekeeping for side systems must not stall events in every chat.
+        for name, reconcile in (
+            ("duel", self.duel_repository.reconcile),
+            ("death_mission", self.repository.death_mission.reconcile),
+        ):
+            try:
+                await self.database.transaction(
+                    lambda connection, reconcile=reconcile: reconcile(connection, current),
+                    immediate=True,
+                )
+            except Exception:
+                logger.exception("spy_game: %s reconcile failed", name)
         if not self.settings.enabled:
             return TickResult()
         # A separate transaction keeps the backup identical to the last

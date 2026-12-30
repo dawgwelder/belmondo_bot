@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import sqlite3
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -29,6 +30,7 @@ from spy_game.models import (
     InterceptStatus,
     NpcStatus,
     RecruitmentProgress,
+    TickResult,
 )
 from spy_game.rewards import RewardResolver
 from spy_game.scheduler import ActivityPolicy
@@ -227,6 +229,35 @@ async def test_director_history_ignores_unpublished_events_and_orders_timestamp_
         )
         assert len(prepared.due) == 1
         assert prepared.due[0].recent_events == ("dead_drop", "recruitment")
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["duel_repository", "death_mission"])
+async def test_tick_survives_failed_reconcile(tmp_path, monkeypatch, caplog, target):
+    service = await initialized_service(tmp_path)
+    try:
+        owner = (
+            service.duel_repository
+            if target == "duel_repository"
+            else service.repository.death_mission
+        )
+
+        def corrupt(connection, now):
+            raise RuntimeError("corrupt")
+
+        monkeypatch.setattr(owner, "reconcile", corrupt)
+        caplog.set_level(logging.ERROR, logger="Belmondo Logger")
+
+        result = await service.tick(now=NOW)
+
+        assert isinstance(result, TickResult)
+        assert any(
+            record.levelno == logging.ERROR
+            and "reconcile failed" in record.getMessage()
+            for record in caplog.records
+        )
     finally:
         await service.close()
 
