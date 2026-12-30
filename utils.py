@@ -41,42 +41,35 @@ def answer_probability(spam_mode: str) -> bool:
     return random.random() >= 0.95
 
 
+def _plural(number: int, one: str, few: str, many: str) -> str:
+    if not number:
+        return ""
+    if 11 <= number % 100 <= 14:
+        form = many
+    elif number % 10 == 1:
+        form = one
+    elif 2 <= number % 10 <= 4:
+        form = few
+    else:
+        form = many
+    return f"{number} {form}"
+
+
 def td_convert(td):
-    def dummy_converter(number, first, interval, others):
-        formatted = ""
-        if number:
-            end = number % 10
-            if 5 <= number <= 20:
-                formatted = f"{number} {others} "
-            elif end == 1:
-                formatted = f"{number} {first} "
-            elif 1 < end < 5:
-                formatted = f"{number} {interval} "
-            else:
-                formatted = f"{number} {others} "
-        return formatted
-
-    def minutes_convert(minutes):
-        formatted = ""
-        if minutes:
-            if 5 <= minutes <= 20:
-                formatted = f"{minutes} минут"
-            elif minutes % 10 == 1:
-                formatted = f"{minutes} минута"
-            elif 2 <= minutes % 10 < 5:
-                formatted = f"{minutes} минуты"
-            else:
-                formatted = f"{minutes} минут"
-
-        return formatted
-
     days = td.days
     hours, minutes, seconds = [
         int(v) for v in str(timedelta(seconds=td.seconds)).split(":")
     ]
     microseconds = td.microseconds
 
-    return f"{dummy_converter(days, 'день', 'дня', 'дней')} {dummy_converter(hours, 'час', 'часа', 'часов')} {minutes_convert(minutes)} {dummy_converter(seconds, 'секунда', 'секунды', 'секунд')} {dummy_converter(microseconds, 'микросекунда', 'микросекунды', 'микросекунд')}".rstrip()
+    parts = (
+        _plural(days, "день", "дня", "дней"),
+        _plural(hours, "час", "часа", "часов"),
+        _plural(minutes, "минута", "минуты", "минут"),
+        _plural(seconds, "секунда", "секунды", "секунд"),
+        _plural(microseconds, "микросекунда", "микросекунды", "микросекунд"),
+    )
+    return " ".join(part for part in parts if part)
 
 
 MAX_DICE_SIDES = 1_000_000
