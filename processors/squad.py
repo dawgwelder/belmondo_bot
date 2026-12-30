@@ -24,13 +24,8 @@ async def process_men_squad_message(
     ):
         return
 
-    regex = r"(-?[0-9]|[1-9][0-9]|[1-9][0-9][0-9])"
-    numbers = re.findall(regex, update.message.text)
-
-    try:
-        _cast = int(numbers[0]) if numbers else None
-    except ValueError:
-        _cast = None
+    match = re.search(r"-?\d+", update.message.text)
+    _cast = int(match.group()) if match else None
 
     if _cast is None:
         await context.bot.send_message(

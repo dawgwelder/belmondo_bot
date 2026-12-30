@@ -30,7 +30,6 @@ async def send_oxxxy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         chat_id=update.effective_chat.id,
         reply_to_message_id=update.message.message_id,
         text=url,
-        parse_mode="markdown",
     )
     logger.info(f"send_oxxxy: oxxy mashup {url} sent")
 
@@ -51,7 +50,7 @@ async def send_goblin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         chat_id=update.effective_chat.id,
         reply_to_message_id=update.message.message_id,
         text=text,
-        parse_mode="markdown",
+        parse_mode="markdown" if mode == "text" else None,
     )
 
 

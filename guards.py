@@ -41,7 +41,8 @@ async def _is_master_in_chat(
         present = member.status in ("member", "administrator", "creator")
     except Exception:
         logger.warning("get_chat_member failed for chat %s", chat_id)
-        present = False
+        # A transport failure is not a membership answer; ask again next time.
+        return False
     now = time.monotonic()
     cache.pop(key, None)
     while cache:

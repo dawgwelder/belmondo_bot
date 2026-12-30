@@ -1,5 +1,6 @@
 import asyncio
 from collections import deque
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -427,3 +428,47 @@ async def test_truncated_summary_is_not_delivered(monkeypatch):
     history.assert_awaited_once_with(1, 1, exclude_message_id=10, before_date=update.message.date)
     context.bot.send_message.assert_awaited_once()
     assert "не закончила" in context.bot.send_message.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_tldr_error_is_shown_after_placeholder_animation_stops(monkeypatch):
+    from handlers import tldr as handler
+
+    update, context = request()
+    update.effective_chat.type = "supergroup"
+    update.message.date = datetime.now(timezone.utc)
+    context.args = ["1"]
+    placeholder = object()
+    stopped = False
+
+    @asynccontextmanager
+    async def animated(*args, **kwargs):
+        nonlocal stopped
+        try:
+            yield placeholder
+        finally:
+            stopped = True
+
+    async def fail(*args, **kwargs):
+        assert stopped
+
+    fail_placeholder = AsyncMock(side_effect=fail)
+    monkeypatch.setattr(handler, "ensure_master_in_chat_for_ai", AsyncMock(return_value=True))
+    monkeypatch.setattr(handler, "_animated_placeholder", animated)
+    monkeypatch.setattr(handler, "_fail_placeholder", fail_placeholder)
+    monkeypatch.setattr(
+        handler, "fetch_chat_text_messages", AsyncMock(side_effect=RuntimeError("telethon"))
+    )
+    generate = AsyncMock()
+    monkeypatch.setattr(handler, "_generate_text", generate)
+    await handler.tldr(update, context)
+    await context.application.tasks[-1]
+    fail_placeholder.assert_awaited_once_with(
+        context,
+        placeholder,
+        1,
+        "Не удалось прочитать историю чата. Проверьте сессию Telethon.",
+        log_prefix="tldr",
+    )
+    generate.assert_not_awaited()
+    context.bot.send_message.assert_not_awaited()
