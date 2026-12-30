@@ -144,7 +144,7 @@ async def grant_items(service, user_id, holdings):
 
 async def spawn_event(service, event_type):
     return await service.database.transaction(
-        lambda connection: service.repository.manual_spawn(
+        lambda connection: service.repository.scheduling.manual_spawn(
             connection,
             CHAT_ID,
             NOW,
