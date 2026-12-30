@@ -4,6 +4,13 @@ __pycache__
 bot.log
 *.conf
 *.session
+*.session-journal
+*.session-wal
+*.session-shm
+/messages.html
+/2_messages.html
+/var/daily-summary-preview/
+/var/ai-horoscope*.json*
 godnoscop/curr.json
 .pre-commit-config.yaml
 holidays.json
@@ -16,3 +23,13 @@ img/eva/3.webp
 img/eva/4.webp
 img/eva/5.webp
 img/eva/6.webp
+.DS_Store
+CODE_REVIEW.md
+DUEL_LEADERBOARD_PLAN.md
+FEATURE_IDEAS.md
+
+# superpowers folder
+docs/superpowers/*
+
+# persistent Spy Clicker runtime data
+var/spy-game*.sqlite3*

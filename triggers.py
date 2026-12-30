@@ -1,152 +1,95 @@
+"""Select and send configured text, photo and sticker responses."""
+
 import json
 import random
-from typing import Tuple
+from collections.abc import Iterator
 
-import aiofiles
-
-import utils
-from logger import get_logger
 from telegram import Update
 from telegram.ext import ContextTypes
 
-logger = get_logger("triggers")
+import utils
+from media_assets import send_local_media
 
-
-with open("speaking/triggers.json") as f:
+with open("speaking/triggers.json", encoding="utf-8") as f:
     speaking = json.load(f)
 
 
-def ifs(msg: str = None, _id: int = 0, spam_mode: str = "medium") -> Tuple[str, int]:
-    #  test func for less code -> test in dev first!
-    def _if(
-        msg: str,
-        words: list,
-        answers: list,
-        exclude_words: list,
-        prob: float = 0,
-        exclude_uids: tuple = (),
-        update_uid: int = 0,
-        exact: bool = False,
-    ):
-        put_answer = utils.check_is_in(msg, words, exact=exact)
-        text = ""
-        _prob = 0
-        if put_answer:
-            text = random.choice(answers)
-
-            if prob == -1:
-                # _prob = draw_prob(spam_mode=spam_mode)
-                prob = utils.answer_probability(spam_mode)
-
-            if exclude_uids:
-                if update_uid in exclude_uids:  #
-                    prob = 1
-
-            if exclude_words:
-                for word in exclude_words:
-                    if word in msg:
-                        prob = 0
-
-        return text, prob
-
-    text, prob = "", 0
-
-    for key in speaking:
-        _text, _prob = _if(
-            msg,
-            words=speaking[key]["triggers"],
-            answers=speaking[key]["answers"],
-            exclude_words=speaking[key]["exclude_words"],
-            prob=speaking[key]["prob"],
-            exclude_uids=speaking[key]["exclude_uids"],
-            update_uid=_id,
-            exact=speaking[key]["exact"],
-        )
-        if _text != "":
-            if text != "":
-                new = random.choice([0, 1])
-                text = [text, _text][new]
-                prob = [prob, _prob][new]
-            else:
-                text, prob = _text, _prob
-    return text, prob
+def _should_reply(rule: dict, msg: str, user_id: int, spam_mode: str) -> bool:
+    # Historical JSON name: these users bypass the probability check.
+    always_reply_uids = rule["exclude_uids"]
+    if any(word in msg for word in rule["exclude_words"]):
+        return False
+    if user_id in always_reply_uids:
+        return True
+    if rule["prob"] == -1:
+        return utils.answer_probability(spam_mode)
+    return bool(rule["prob"])
 
 
-async def process_trigger_response(update: Update, context: ContextTypes.DEFAULT_TYPE, trigger_text: str, trigger_type: str = "text") -> None:
-    """Process trigger response based on type."""
-    if trigger_type == "text":
-        # Simple text response
-        await context.bot.send_message(
-            chat_id=update.effective_chat.id,
-            reply_to_message_id=update.message.message_id,
-            text=trigger_text,
-            parse_mode="markdown",
-        )
-    elif trigger_type == "image":
-        # Image response
-        try:
-            async with aiofiles.open(trigger_text, "rb") as f:
-                photo_data = await f.read()
-                await context.bot.send_photo(
-                    chat_id=update.effective_chat.id,
-                    reply_to_message_id=update.message.message_id,
-                    photo=photo_data,
-                    parse_mode="markdown",
-                )
-        except FileNotFoundError:
-            logger.error(f"Image not found: {trigger_text}")
-    elif trigger_type == "sticker":
-        # Sticker response
-        try:
-            async with aiofiles.open(trigger_text, "rb") as f:
-                sticker_data = await f.read()
-                await context.bot.send_sticker(
-                    chat_id=update.effective_chat.id,
-                    sticker=sticker_data
-                )
-        except FileNotFoundError:
-            logger.error(f"Sticker not found: {trigger_text}")
-    elif trigger_type == "mixed":
-        # Mixed response (e.g., image + text)
-        parts = trigger_text.split("|")
-        for part in parts:
-            part = part.strip()
-            if part.startswith("img:"):
-                img_path = part[4:]  # Remove "img:" prefix
-                try:
-                    async with aiofiles.open(img_path, "rb") as f:
-                        media_data = await f.read()
-                        if img_path.endswith(('.webp', '.png', '.jpg', '.jpeg')):
-                            await context.bot.send_sticker(
-                                chat_id=update.effective_chat.id,
-                                sticker=media_data
-                            )
-                        else:
-                            await context.bot.send_photo(
-                                chat_id=update.effective_chat.id,
-                                reply_to_message_id=update.message.message_id,
-                                photo=media_data,
-                                parse_mode="markdown",
-                            )
-                except FileNotFoundError:
-                    logger.error(f"Media file not found: {img_path}")
-            else:
-                # Text part
-                await context.bot.send_message(
-                    chat_id=update.effective_chat.id,
-                    reply_to_message_id=update.message.message_id,
-                    text=part,
-                    parse_mode="markdown",
-                )
+def ifs(msg: str = "", _id: int = 0, spam_mode: str = "medium") -> tuple[str, bool]:
+    selected = ("", False)
+    for rule in speaking.values():
+        if not utils.check_is_in(msg, rule["triggers"], exact=rule["exact"]):
+            continue
+        answer = random.choice(rule["answers"])
+        if answer:
+            candidate = (answer, _should_reply(rule, msg, _id, spam_mode))
+            selected = (
+                random.choice([selected, candidate]) if selected[0] else candidate
+            )
+    return selected
 
 
 def get_trigger_type(answer: str) -> str:
-    """Determine the type of trigger response."""
-    if answer.startswith("img:"):
-        return "image"
-    elif answer.startswith("sticker:"):
-        return "sticker"
-    elif "|" in answer:
+    """Classify a response or a single part, independently of its extension."""
+    if "|" in answer:
         return "mixed"
-    else:
-        return "text"
+    if answer.lstrip().startswith("img:"):
+        return "image"
+    if answer.lstrip().startswith("sticker:"):
+        return "sticker"
+    return "text"
+
+
+def _parts(answer: str, trigger_type: str = "text") -> Iterator[tuple[str, str]]:
+    for part in answer.split("|"):
+        part = part.strip()
+        if not part:
+            continue
+        kind = get_trigger_type(part)
+        if kind in ("image", "sticker"):
+            part = part.split(":", 1)[1].strip()
+        elif trigger_type in ("image", "sticker") and "|" not in answer:
+            kind = trigger_type
+        yield kind, part
+
+
+def trigger_media_paths() -> Iterator[str]:
+    for rule in speaking.values():
+        for answer in rule["answers"]:
+            for kind, path in _parts(answer):
+                if kind != "text":
+                    yield path
+
+
+async def process_trigger_response(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    trigger_text: str,
+    trigger_type: str = "text",
+) -> None:
+    for kind, part in _parts(trigger_text, trigger_type):
+        if kind == "text":
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                reply_to_message_id=update.message.message_id,
+                text=part,
+                parse_mode="markdown",
+            )
+        else:
+            await send_local_media(
+                update,
+                context,
+                part,
+                "photo" if kind == "image" else "sticker",
+            )

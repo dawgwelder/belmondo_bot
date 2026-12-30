@@ -9,7 +9,7 @@ from telegram.ext import ContextTypes
 from config import logger
 
 _MASTER_CACHE_TTL_SECONDS = 60
-_master_cache: dict[int, tuple[float, bool]] = {}
+_MASTER_CACHE_LIMIT = 1024
 
 
 def pause(func):
@@ -19,6 +19,8 @@ def pause(func):
     async def wrapper(update, context):
         if not context.bot_data.get("paused", False):
             return await func(update, context)
+        if getattr(update, "callback_query", None) is not None:
+            await update.callback_query.answer("Бот на паузе.")
         return None
 
     return wrapper
@@ -28,7 +30,9 @@ async def _is_master_in_chat(
     chat_id: int, master_id: int, context: ContextTypes.DEFAULT_TYPE
 ) -> bool:
     """Cached membership check for the master user in a chat."""
-    cached = _master_cache.get(chat_id)
+    cache = context.bot_data.setdefault("master_membership", {})
+    key = chat_id, master_id
+    cached = cache.get(key)
     now = time.monotonic()
     if cached is not None and now - cached[0] < _MASTER_CACHE_TTL_SECONDS:
         return cached[1]
@@ -36,9 +40,16 @@ async def _is_master_in_chat(
         member = await context.bot.get_chat_member(chat_id, master_id)
         present = member.status in ("member", "administrator", "creator")
     except Exception:
-        logger.exception("get_chat_member failed for chat %s", chat_id)
+        logger.warning("get_chat_member failed for chat %s", chat_id)
         present = False
-    _master_cache[chat_id] = (now, present)
+    now = time.monotonic()
+    cache.pop(key, None)
+    while cache:
+        first = next(iter(cache))
+        if len(cache) < _MASTER_CACHE_LIMIT and now - cache[first][0] < _MASTER_CACHE_TTL_SECONDS:
+            break
+        del cache[first]
+    cache[key] = (now, present)
     return present
 
 

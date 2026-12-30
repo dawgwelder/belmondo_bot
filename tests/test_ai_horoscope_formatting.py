@@ -1,21 +1,9 @@
 import json
-import sys
-from datetime import timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import httpx
 import pytest
 
-sys.modules.setdefault(
-    "config",
-    SimpleNamespace(
-        client=Mock(),
-        logger=Mock(),
-        TELEGRAM_MAX_MESSAGE_LENGTH=4096,
-        tz=timezone.utc,
-    ),
-)
 
 from handlers.ai import (
     build_ai_horoscope_blocks,
@@ -124,13 +112,33 @@ async def test_send_rich_message_ok():
 
 
 @pytest.mark.asyncio
+async def test_send_rich_message_accepts_inline_keyboard():
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        assert body["reply_markup"] == {
+            "inline_keyboard": [[{"text": "Open", "callback_data": "spy:menu:profile"}]]
+        }
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 2}})
+
+    await send_rich_message(
+        "TEST:TOKEN",
+        42,
+        [{"type": "paragraph", "text": "hi"}],
+        reply_markup={
+            "inline_keyboard": [[{"text": "Open", "callback_data": "spy:menu:profile"}]]
+        },
+        transport=httpx.MockTransport(handler),
+    )
+
+
+@pytest.mark.asyncio
 async def test_send_rich_message_raises_on_api_error():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200, json={"ok": False, "description": "Bad Request: invalid blocks"}
         )
 
-    with pytest.raises(TelegramAPIError, match="invalid blocks"):
+    with pytest.raises(TelegramAPIError, match="request rejected"):
         await send_rich_message(
             "T",
             1,
@@ -239,3 +247,12 @@ def test_build_tarot_blocks_fallback_without_sections():
         "summary": "Гадание",
         "blocks": [{"type": "paragraph", "text": "Просто сплошной текст."}],
     } in blocks
+
+
+def test_horoscope_preserves_entire_intro_and_first_sign_without_header():
+    intro = "Прогноз на сегодня\nВторая строка\n\nТретья строка"
+    forecast = "Овен. Новость\nТелец. Хороший день"
+    blocks = build_ai_horoscope_blocks(intro + "\n" + forecast)
+    assert blocks[0] == {"type": "paragraph", "text": intro}
+    assert [block["summary"] for block in blocks[1:]] == ["Овен", "Телец"]
+    assert build_ai_horoscope_blocks(forecast) == blocks[1:]

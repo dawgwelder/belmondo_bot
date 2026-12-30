@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark light">
+    <title>Spy Clicker</title>
+    <link rel="stylesheet" href="styles.css?v=8">
+    <script src="https://telegram.org/js/telegram-web-app.js?63"></script>
+    <script src="slots.js?v=3" defer></script>
+    <script src="season.js?v=2" defer></script>
+    <script src="app.js?v=8" defer></script>
+  </head>
+  <body>
+    <svg width="0" height="0" class="insignia-defs" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="enamel" x2="0" y2="1">
+          <stop stop-color="#21463e"/><stop offset="1" stop-color="#051b18"/>
+        </linearGradient>
+        <g id="first-radio" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+          <circle cx="36" cy="27" r="3" fill="currentColor"/>
+          <path d="M29 20a10 10 0 0 0 0 14m14 0a10 10 0 0 0 0-14M24 15a17 17 0 0 0 0 24m24 0a17 17 0 0 0 0-24M31 40l5-12 5 12m-8-3h6"/>
+          <path d="M19 48h5m24 0h5" stroke-width="1.5"/>
+        </g>
+        <symbol id="first-gold" viewBox="0 0 72 72">
+          <path fill="currentColor" d="M36 0l8 9 10-4 2 11 11 2-4 10 9 8-9 8 4 10-11 2-2 11-10-4-8 9-8-9-10 4-2-11-11-2 4-10-9-8 9-8-4-10 11-2 2-11 10 4Z"/>
+          <circle cx="36" cy="36" r="28" fill="url(#enamel)"/>
+          <circle cx="36" cy="36" r="25" fill="none" stroke="currentColor" stroke-dasharray="1 3"/>
+          <use href="#first-radio"/>
+          <path fill="currentColor" d="M31 43h10v2h-3v9h3v2H31v-2h3v-9h-3Z"/>
+        </symbol>
+        <symbol id="first-silver" viewBox="0 0 72 72">
+          <path fill="currentColor" d="M36 1l24 12v7h11l-5 16-9 4-3 15-18 16-18-16-3-15-9-4-5-16h11v-7Z"/>
+          <path fill="url(#enamel)" d="M36 5l21 10v22l-6 16-15 13-15-13-6-16V15Z"/>
+          <path d="M5 25h10M7 30h8m42-5h10m-10 5h8" stroke="#1b3337" stroke-width="2"/>
+          <use href="#first-radio"/>
+          <path fill="currentColor" d="M28 43h7v2h-2v9h2v2h-7v-2h2v-9h-2Zm9 0h7v2h-2v9h2v2h-7v-2h2v-9h-2Z"/>
+        </symbol>
+        <symbol id="first-bronze" viewBox="0 0 72 72">
+          <path fill="url(#enamel)" stroke="currentColor" stroke-width="4" d="M36 4L66 20v32L36 68 6 52V20Z"/>
+          <path d="M12 25v23l10 6m38-29v23l-10 6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+          <use href="#first-radio"/>
+          <path d="M30 43v13m6-13v13m6-13v13" stroke="currentColor" stroke-width="3.5"/>
+        </symbol>
+        <symbol id="first-veteran" viewBox="0 0 72 72">
+          <path fill="url(#enamel)" stroke="currentColor" stroke-width="3" d="M5 9h62v35L36 67 5 44Z"/>
+          <path d="M11 16v22l10 8m40-30v22l-10 8" stroke="currentColor" stroke-width="2" fill="none"/>
+          <use href="#first-radio"/>
+          <path d="M35 44h-7v5h7v6h-7m10-8 4-3v11m-4 0h8" stroke="currentColor" stroke-width="2.5" fill="none"/>
+        </symbol>
+      </defs>
+    </svg>
+    <div class="shell">
+      <header id="profile-header" class="hero">
+        <button type="button" id="legacy-sign" data-target="achievements" hidden></button>
+        <svg id="standard-seal" class="seal" viewBox="0 0 60 60" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="30" cy="30" r="28" stroke-width="1" opacity=".6"/>
+          <path d="M22 18a11 11 0 0 0 0 16m16 0a11 11 0 0 0 0-16M17 13a18 18 0 0 0 0 26m26 0a18 18 0 0 0 0-26M21 49l9-23 9 23m-14-9h10"/>
+          <circle cx="30" cy="26" r="3" fill="currentColor"/>
+        </svg>
+        <div>
+          <p id="edition" class="eyebrow">Оперативный центр</p>
+          <h1 id="brand">Spy Clicker</h1>
+          <p id="identity" class="identity">Установка защищённого канала…</p>
+          <p id="legacy-caption" hidden></p>
+        </div>
+        <button id="refresh" type="button" class="refresh hidden" aria-label="Обновить досье">↻</button>
+      </header>
+
+      <div id="notice" class="notice hidden" role="status"></div>
+      <section id="expired" class="card hidden" role="alert">
+        <h2>Срок входа истёк</h2>
+        <p>Откройте штаб заново через /spy в игровом чате. Проверьте результат последнего действия перед повтором.</p>
+        <button id="return-chat" type="button" class="primary" hidden>Вернуться в Telegram</button>
+      </section>
+      <div id="loading" class="loading">
+        <span></span><span></span><span></span>
+      </div>
+      <main id="content" class="hidden">
+        <label id="chat-switcher-label" class="chat-switcher hidden">
+          <span class="eyebrow">Чат операций · рейтинг общий</span>
+          <select id="chat-switcher" aria-label="Чат операций"></select>
+        </label>
+        <p id="season-pause" class="muted" hidden></p>
+        <section id="overview" class="panel active" aria-label="Штаб">
+          <article id="season-overview" class="card season-card" hidden>
+            <div class="card-heading">
+              <div><p class="eyebrow" id="week"></p><h2 id="week-points"></h2></div>
+              <button type="button" class="ranking-link" data-target="leaderboard" id="season-place"></button>
+            </div>
+            <progress id="week-bar" max="40" value="0" aria-label="Зачёт недели"></progress>
+            <p class="muted" id="week-end"></p>
+            <svg id="epilogue-art" class="illustration hidden" viewBox="0 0 480 92" fill="none" stroke="currentColor" aria-hidden="true">
+              <circle cx="338" cy="33" r="20" fill="#ffe1a4" stroke="none"/>
+              <path d="M0 50l34-14 68 20 80-21 49 16 28-14 82 20 54-22 26 9 59-36v84H0Z" fill="#25483c" stroke="none"/>
+              <path d="M0 43l111 30 55-16 45 14 95-16 60 17 114-27v47H0Z" fill="#0b2621" stroke="none"/>
+              <g id="epilogue-listen" stroke="#a9efe0" stroke-width="2">
+                <path d="M97 70l9-45 9 45m-16-12 13-9-10-10m11 19-13-9 10-10M91 11a21 21 0 0 0 0 29m30 0a21 21 0 0 0 0-29M83 3a32 32 0 0 0 0 45m46 0a32 32 0 0 0 0-45"/>
+                <circle cx="106" cy="25" r="4" fill="currentColor"/>
+                <path d="M145 25h14l4-8 6 22 5-24 6 10h14l3-14 6 31 6-37 8 20h60"/>
+              </g>
+              <g id="epilogue-rescue" stroke="#ffdc90" stroke-width="2">
+                <path d="M18 72h279l83-9 100-1M16 77h281l84-10 99-1M32 54h155l11 8v9H32Z" fill="#18372e"/>
+                <path d="M38 61h143" stroke-width="6" stroke-dasharray="10 6"/>
+                <path d="M198 65l80-9v14Z" fill="#ffe1a4" opacity=".3" stroke="none"/>
+              </g>
+            </svg>
+            <p id="next-step"></p>
+            <section id="week-contract" aria-labelledby="contract-title" hidden>
+              <div class="card-heading">
+                <p id="contract-tag" class="eyebrow"></p>
+                <b id="contract-progress"></b>
+              </div>
+              <h3 id="contract-title"></h3>
+              <p id="contract-description"></p>
+            </section>
+          </article>
+          <article id="file" class="card" hidden>
+            <div class="card-heading">
+              <p class="eyebrow" id="case-number"></p>
+              <span id="case-status"></span>
+            </div>
+            <h2 id="case-title"></h2>
+            <svg id="rail-map" class="illustration hidden" viewBox="0 0 480 156" aria-hidden="true">
+              <defs>
+                <pattern id="district" width="100" height="68" patternTransform="rotate(-24)" patternUnits="userSpaceOnUse">
+                  <path d="M4 3h49v22H4zM59 3h37v22H59zM4 31h30v33H4zM40 31h56v33H40z" fill="#204339" stroke="#305747" stroke-width=".8"/>
+                </pattern>
+                <path id="river" d="M234 -20Q283 14 238 57T245 108Q273 138 231 173"/>
+                <path id="rails" d="M-25 128L51 62Q64 51 84 60L144 94Q165 106 192 99L301 70Q325 63 345 74L387 96Q414 109 432 99L505 64"/>
+              </defs>
+              <rect width="480" height="156" fill="#112e28"/>
+              <rect width="480" height="156" fill="url(#district)"/>
+              <g fill="none">
+                <path d="M-12 44Q57 81 110 75T206 -4M31 170Q67 120 140 118T247 67M199 170L145 47 223 18M339 180L380 -4M419 -10L471 71 405 146M365 52L480 106" stroke="#759973" opacity=".42" stroke-width="2"/>
+                <use href="#river" stroke="#78aca0" stroke-width="43" opacity=".65"/>
+                <use href="#river" stroke="#0c2930" stroke-width="40"/>
+                <use href="#river" stroke="#5d9db3" stroke-width="1" stroke-dasharray="6 5"/>
+                <use href="#rails" stroke="#0a211d" stroke-width="10"/>
+                <use href="#rails" stroke="#e1c88a" stroke-width="5"/>
+                <use href="#rails" stroke="#493f2a" stroke-width="3" stroke-dasharray="2 6"/>
+              </g>
+              <g fill="#e1e9ce" font-family="monospace" font-size="15" letter-spacing="3">
+                <text x="146" y="21">ЗАПАД</text><text x="381" y="21">ВОСТОК</text>
+              </g>
+              <g stroke="#0b2822" stroke-width="4" paint-order="stroke fill" fill="#fff5d8" font-family="Georgia, serif" font-size="22" text-anchor="middle">
+                <g transform="translate(68 55)" id="west0"><circle r="10"/><text y="-19"></text></g>
+                <g transform="translate(165 101)" id="west1"><circle r="10"/><text y="36"></text></g>
+                <g transform="translate(321 68)" id="east0"><circle r="10"/><text y="-19"></text></g>
+                <g transform="translate(411 102)" id="east1"><circle r="10"/><text y="36"></text></g>
+              </g>
+            </svg>
+            <svg id="radio-art" class="illustration" viewBox="0 0 480 122" aria-hidden="true">
+              <defs>
+                <pattern id="plt" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#88ac94" stroke-opacity=".22"/></pattern>
+                <path id="signal" d="M0 60h49l3-6 7 11 5-5h26l7-21 7 42 7-44 6 23h21l5 8 6-14 3 6h28l6-28 7 61 6-73 7 63 8-23h17l8-40 7 90 8-83 8 52 6-19h20l5-9 5 17 6-8h14l10-25 8 52 11-27h16l6-10 5 18 5-8h21l5-24 8 52 6-28h63"/>
+              </defs>
+              <rect width="480" height="122" fill="#102d27"/>
+              <rect width="480" height="122" fill="url(#plt)"/>
+              <g fill="none" stroke-width="2" stroke-linejoin="round">
+                <use href="#signal" stroke="#88edba" transform="translate(-10 16) scale(1.05 .8)" opacity=".55"/>
+                <use href="#signal" stroke="#f3cf86"/>
+                <path d="M245 5V117M14 10h28m-28 102h28m398 0h26m-26-102h26" stroke="#88edba" stroke-width="1"/>
+              </g>
+            </svg>
+            <p id="case-brief"></p>
+            <button type="button" id="case-open" class="primary" aria-controls="case-body" aria-expanded="false">Изучить дело</button>
+            <div id="case-body" hidden>
+              <p class="clue"><span class="eyebrow">Ваша улика</span><span id="clue"></span></p>
+              <p class="clue network"><span class="eyebrow">Улика от сети</span><span id="network-clue"></span></p>
+              <div id="bridge"></div>
+              <fieldset id="theories">
+                <legend>Ваша версия</legend>
+                <div id="choices"></div>
+                <button class="primary" id="answer" type="button" disabled>Подтвердить версию</button>
+                <p class="muted hint" id="attempt-hint"></p>
+              </fieldset>
+              <div id="debrief" role="status"></div>
+              <div id="finale"></div>
+            </div>
+          </article>
+          <details id="case-archive" class="card" hidden>
+            <summary>Архив завершённых дел</summary>
+            <div id="previous-cases"></div>
+          </details>
+          <article class="card network-card">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow" id="chat-name">Чат операций</p>
+                <h2 id="network-title">Личное досье</h2>
+              </div>
+              <span id="network-light" class="status-light"></span>
+            </div>
+            <p id="network-copy" class="muted"></p>
+            <p id="network-timer" hidden></p>
+            <details id="story" hidden><summary>Сводка Центра</summary><p id="story-copy"></p></details>
+          </article>
+          <p class="eyebrow">Карьера</p>
+          <p id="career-note" class="muted" hidden></p>
+          <div class="metric-grid">
+            <article class="metric">
+              <span>Агенты</span>
+              <strong id="total-agents">0</strong>
+            </article>
+            <article class="metric">
+              <span>Репутация</span>
+              <strong id="reputation">0</strong>
+            </article>
+            <article class="metric">
+              <span>Служба</span>
+              <strong id="agency-level">0/5</strong>
+            </article>
+          </div>
+          <button type="button" class="small-button" data-target="progression">Развитие сети →</button>
+        </section>
+
+        <div id="network-tabs" class="tabs" role="group" aria-label="Моя сеть" hidden>
+          <button type="button" data-target="agents">Агенты</button>
+          <button type="button" data-target="inventory">Инвентарь</button>
+          <button type="button" data-target="progression">Развитие</button>
+        </div>
+        <section id="progression" class="panel" aria-label="Развитие сети">
+          <article class="card action-card">
+            <p class="eyebrow">ПОВЫШЕНИЕ РЕПУТАЦИИ</p>
+            <h2>Соберите оперативную группу</h2>
+            <div id="prestige-costs" class="costs"></div>
+            <button id="prestige-button" class="primary" type="button">
+              Повысить репутацию
+            </button>
+          </article>
+
+          <article class="card action-card">
+            <p class="eyebrow">СОБСТВЕННАЯ СЛУЖБА</p>
+            <h2 id="agency-title">Следующий уровень</h2>
+            <p id="agency-copy" class="muted"></p>
+            <div id="agency-costs" class="costs"></div>
+            <button id="agency-button" class="primary" type="button">
+              Учредить службу
+            </button>
+          </article>
+        </section>
+
+        <section id="agents" class="panel" aria-label="Агенты">
+          <div class="section-heading">
+            <p class="eyebrow">АГЕНТУРНАЯ СЕТЬ</p>
+            <h2>Состав по уровням</h2>
+          </div>
+          <div id="agent-list" class="stack"></div>
+        </section>
+
+        <section id="inventory" class="panel" aria-label="Инвентарь">
+          <div class="section-heading">
+            <p class="eyebrow">СНАРЯЖЕНИЕ</p>
+            <h2 id="slot-summary">Инвентарь</h2>
+          </div>
+          <div id="inventory-list" class="stack"></div>
+        </section>
+
+        <section id="contacts" class="panel" aria-label="Контакты">
+          <div class="section-heading">
+            <p class="eyebrow">ПОСТОЯННЫЕ КОНТАКТЫ</p>
+            <h2>Обмены Центра</h2>
+            <p class="muted">
+              У каждого ресурса указано, сколько есть и сколько нужно.
+              Редкая встреча с тем же контактом в чате удваивает результат.
+            </p>
+          </div>
+          <label class="filter"><input type="checkbox" id="available-only">Доступно сейчас</label>
+          <div id="contact-list" class="stack"></div>
+        </section>
+
+        <section id="more" class="panel" aria-label="Ещё">
+          <article class="card">
+            <p class="eyebrow">Архив</p>
+            <h2>Особые заслуги</h2>
+            <p id="achievement-notice" class="muted" role="status"></p>
+            <button class="small-button" data-target="achievements" type="button">Заслуги и титулы</button>
+          </article>
+          <article class="card action-card">
+            <p class="eyebrow">ДОСТУПНО БЕЗ СОБЫТИЙ</p>
+            <h2>🎰 Слот-машина</h2>
+            <p class="muted">Ставки 1, 3 или 5 осведомителей. Таблица выплат и история вращений — внутри.</p>
+            <button class="small-button" data-target="slots" type="button">Открыть слот-машину</button>
+          </article>
+
+          <article class="card action-card">
+            <p class="eyebrow">ДОСТУПНО БЕЗ СОБЫТИЙ</p>
+            <h2>🗺 Тренировка операции</h2>
+            <p class="muted">Пройдите маршрут, решите схему Архива и попробуйте специалистов. Агенты не расходуются, награды и достижения не выдаются.</p>
+            <button id="death-practice" class="small-button" type="button">Начать / продолжить тренировку</button>
+          </article>
+          <details class="card">
+            <summary>Как играть</summary>
+            <p>Следите за сообщениями Центра в группе. Начните с кнопки «Завербовать» и соберите первых осведомителей. Обмены открыты в «Контактах».</p>
+            <p>Раздел «Сеть» показывает доступных агентов и снаряжение. Там можно повысить репутацию и учредить службу. При повышении списываются указанные агенты.</p>
+            <p id="season-help" hidden>За неделю можно получить до 40 очков. Развитие сети приносит до 14, события до 12, расследования до 10. Для контракта выполните по одному действию из его списка в любом порядке. Это ещё 4 очка. В зачёт идут пять лучших недель из шести, максимум 200 очков. Ставки и тренировки очков не дают. Лимиты и историю смотрите в рейтинге.</p>
+          </details>
+        </section>
+
+        <section id="slots" class="panel" aria-label="Слот-машина">
+          <article class="card slot-machine">
+            <p class="eyebrow">КАЗИНО ЦЕНТРА</p>
+            <h2>Слот-машина</h2>
+            <p id="slot-access" class="muted"></p>
+            <p id="slot-balance"></p>
+            <div id="slot-reels" class="slot-reels" aria-hidden="true">
+              <span id="slot-reel-0">📁</span><span id="slot-reel-1">🔑</span><span id="slot-reel-2">🕵️</span>
+            </div>
+            <p>Ставка в осведомителях</p>
+            <div id="slot-stakes" class="slot-stakes" aria-label="Размер ставки"></div>
+            <button id="slot-spin" class="primary" type="button" disabled>Крутить</button>
+            <p id="slot-result" role="status" aria-live="polite">Выберите ставку и вращайте барабаны.</p>
+          </article>
+          <article class="card">
+            <h2>Таблица выплат</h2>
+            <p>Любая пара — возврат ставки (×1). Три разных символа — ×0.
+              Три одинаковых — выплата по таблице. Множитель применяется ко всей ставке;
+              выплата уже включает её возврат.</p>
+            <ul id="slot-payouts" class="slot-list"></ul>
+            <p class="muted">Три независимых барабана с одинаковой лентой символов. Частые символы выпадают чаще и платят меньше; редкие — реже, но крупно. Шанс символа на одном барабане указан в таблице.</p>
+            <p id="slot-rtp" class="muted"></p>
+          </article>
+          <article class="card">
+            <h2>Последние 10 вращений</h2>
+            <ul id="slot-history" class="slot-list"></ul>
+          </article>
+        </section>
+
+        <section id="achievements" class="panel" aria-label="Заслуги">
+          <div class="section-heading">
+            <p class="eyebrow">АРХИВ ОСОБЫХ ЗАСЛУГ</p>
+            <h2 id="achievement-summary">Достижения</h2>
+            <p id="legacy-help" hidden>Знак «Первый канал» и титул «Ветеран сети» получили участники первого сезона. У трёх призовых мест свой рисунок знака и особый титул. Смена титула сохраняет знак. Обе награды памятные и не дают игровых бонусов.</p>
+            <p class="muted">Заслуги сохраняются навсегда. Выберите открытое достижение как титул в досье.</p>
+            <button id="title-clear" class="small-button" type="button">Снять титул</button>
+            <button id="achievements-seen" class="small-button" type="button">Отметить прочитанными</button>
+          </div>
+          <div id="achievement-list" class="stack"></div>
+        </section>
+
+        <section id="leaderboard" class="panel" aria-label="Рейтинг">
+          <div class="section-heading">
+            <p class="eyebrow">Все игровые чаты</p>
+            <h2>Рейтинг разведсетей</h2>
+          </div>
+          <div id="board-tabs" class="tabs" role="group" aria-label="Рейтинги" hidden>
+            <button type="button" data-board="current">Сезон 2</button>
+            <button type="button" data-board="archive">Итоги S1</button>
+            <button type="button" data-board="career">Карьера</button>
+          </div>
+          <p id="ranking-rule" class="muted"></p>
+          <div id="leaderboard-list" class="stack"></div>
+          <div id="season-details" hidden>
+            <article id="epilogue" class="card" hidden></article>
+            <article class="card">
+              <p class="eyebrow">Личный зачёт</p>
+              <h2 id="season-total"></h2>
+              <div id="weeks"></div>
+              <p id="score-rule" class="muted"></p>
+              <p id="settling" class="muted"></p>
+            </article>
+            <article class="card">
+              <h2 id="progress-title"></h2>
+              <table class="ledger">
+                <thead><tr><th>Источник</th><th>За раз</th><th>Зачтено</th><th>Очки</th></tr></thead>
+                <tbody id="weekly"></tbody>
+              </table>
+              <p class="muted">Засчитываются обмены в «Контактах» и на встречах Центра. За первое повышение репутации, уровня службы или четвёртый обмен дают ещё 5 очков один раз в неделю.</p>
+              <p class="muted">В группе нужны трое. У «Крота», «Тайника» и «Перехвата» общий лимит разведки. Добычу можно получать и после достижения лимита.</p>
+            </article>
+            <article class="card">
+              <h2>Журнал начислений</h2>
+              <div id="score-history"></div>
+            </article>
+          </div>
+        </section>
+      </main>
+      <nav id="navigation" class="navigation hidden" aria-label="Разделы">
+        <button class="nav-button active" data-target="overview" type="button" aria-current="page"><span>⌾</span>Штаб</button>
+        <button class="nav-button" data-target="agents" type="button"><span>♟</span>Сеть</button>
+        <button class="nav-button" data-target="contacts" type="button"><span>⌁</span>Контакты</button>
+        <button class="nav-button" data-target="leaderboard" type="button"><span>◇</span>Рейтинг</button>
+        <button class="nav-button" data-target="more" type="button"><span id="extra-icon">•••</span>Ещё</button>
+      </nav>
+    </div>
+  </body>
+</html>

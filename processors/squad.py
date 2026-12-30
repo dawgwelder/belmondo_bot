@@ -42,10 +42,16 @@ async def process_men_squad_message(
         return
 
     count = min(abs(_cast), 10)
+    context.application.create_task(
+        _send_chant(context.bot, update.effective_chat.id, count), update=update
+    )
+
+
+async def _send_chant(bot, chat_id, count):
     for _ in range(count):
         text = random.choice(["НАХУЙ БАБ", "_НАХУЙ БАБ_", "*НАХУЙ БАБ*"])
-        await context.bot.send_message(
-            chat_id=update.effective_chat.id,
+        await bot.send_message(
+            chat_id=chat_id,
             text=text,
             parse_mode="markdown",
         )

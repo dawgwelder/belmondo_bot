@@ -1,6 +1,8 @@
 """Application bootstrap: build the Telegram Application and register handlers."""
 
 import asyncio
+from contextlib import AsyncExitStack
+from functools import partial
 
 from telegram import Update
 from telegram.ext import (
@@ -11,7 +13,7 @@ from telegram.ext import (
     filters,
 )
 
-from config import logger
+from config import close_client, load_config, logger
 from handlers.ai import (
     MAGIC_PREDICTION_CALLBACK,
     ai_horoscope,
@@ -35,66 +37,89 @@ from handlers.games import (
     game,
     game_callback,
     game_cancel,
-    process_game_reply,
 )
-from handlers.godnoscope import button_godnoscope, get_horoscope, godnoscope
+from handlers.godnoscope import (
+    GODNOSCOPE_CALLBACK_PATTERN,
+    button_godnoscope,
+    get_horoscope,
+    godnoscope,
+)
 from handlers.messages import delete_dice, parse_message, spam_gif_detector
 from handlers.roulette import ROULETTE_CALLBACK_PATTERN, roulette_callback
+from handlers.spy.jobs import retry_card_edits
+from handlers.spy.season import start_case
+from handlers.spy_game import (
+    SPY_CALLBACK_PATTERN,
+    SPY_HTML5_GAME_PATTERN,
+    spy_admin,
+    spy_callback,
+    spy_game_tick,
+    spy_html5_game_launch,
+    spy_menu,
+    track_spy_activity,
+)
 from handlers.tldr import tldr
 from horoscope import close_horoscope_http_client
+from media_assets import check_media_resources
+from spy_game import SpyGameService, SpySettings
+from spy_game.death_mission_ui import publish_pending
+from spy_game.narrator import build_narrator
+from spy_game.webapp import SpyWebAppServer, SpyWebAppSettings
 from state import vars_dict
+from triggers import trigger_media_paths
+from utils import validate_spam_mode
 
 
 def _build_handlers() -> list:
+    command = partial(CommandHandler, filters=filters.UpdateType.MESSAGE)
     return [
-        CommandHandler("quote", quote),
-        CommandHandler("goblin", send_goblin),
-        CommandHandler("oxxxy", send_oxxxy),
-        CommandHandler("day", show_day),
-        CommandHandler("holiday", show_holidays),
-        CommandHandler("zavod", send_morning),
-        CommandHandler("roll", roll_dice),
-        CommandHandler("horoscope", godnoscope),
-        CommandHandler("horoscope_mail", get_horoscope),
-        CommandHandler("pause", paused),
-        CommandHandler("ai_horoscope", ai_horoscope),
-        CommandHandler("clear_context", clear_context),
-        CommandHandler("tarot", tarot),
-        CommandHandler("magic_prediction", magic_prediction),
-        CommandHandler("tldr", tldr),
-        CommandHandler("duel", duel),
-        CommandHandler("duel_cancel", duel_cancel),
-        CommandHandler("game", game),
-        CommandHandler("game_cancel", game_cancel),
+        command("quote", quote),
+        command("goblin", send_goblin),
+        command("oxxxy", send_oxxxy),
+        command("day", show_day),
+        command("holiday", show_holidays),
+        command("zavod", send_morning),
+        command("roll", roll_dice),
+        command("horoscope", godnoscope),
+        command("horoscope_mail", get_horoscope),
+        command("pause", paused),
+        command("ai_horoscope", ai_horoscope),
+        command("clear_context", clear_context),
+        command("tarot", tarot),
+        command("magic_prediction", magic_prediction),
+        command("tldr", tldr),
+        command("duel", duel),
+        command("duel_cancel", duel_cancel),
+        command("game", game),
+        command("game_cancel", game_cancel),
+        command("spy", spy_menu),
+        command("start", start_case),
+        command("spy_admin", spy_admin),
     ]
 
 
-async def main(
-    mode: str = "dev", spam_mode: str = "medium", token: str = None
-) -> None:
-    """Initialize and run the bot."""
-    application = None
-    vars_dict["spam_mode"] = spam_mode
+def _build_callback_handlers() -> list:
+    return [
+        CallbackQueryHandler(
+            spy_html5_game_launch,
+            game_pattern=SPY_HTML5_GAME_PATTERN,
+        ),
+        CallbackQueryHandler(duel_callback, pattern=DUEL_CALLBACK_PATTERN),
+        CallbackQueryHandler(game_callback, pattern=GAME_CALLBACK_PATTERN),
+        CallbackQueryHandler(roulette_callback, pattern=ROULETTE_CALLBACK_PATTERN),
+        CallbackQueryHandler(spy_callback, pattern=SPY_CALLBACK_PATTERN),
+        CallbackQueryHandler(
+            magic_prediction_callback, pattern=f"^{MAGIC_PREDICTION_CALLBACK}$"
+        ),
+        CallbackQueryHandler(button_godnoscope, pattern=GODNOSCOPE_CALLBACK_PATTERN),
+    ]
 
-    if mode not in ["dev", "prod"]:
-        logger.error("Bot start: FAIL! Invalid mode")
-        return
 
-    if mode == "dev":
-        vars_dict["self_id"] = vars_dict["self_id_dev"]
+async def _deliver_mission_results(context) -> None:
+    await publish_pending(context.bot_data["spy_game"], context.bot)
 
-    application = (
-        Application.builder()
-        .token(token)
-        .read_timeout(1000)
-        .connect_timeout(1000)
-        .build()
-    )
 
-    logger.info("Bot start: success!")
-
-    application.bot_data.update(vars_dict)
-
+def _register_handlers(application, spy_settings) -> None:
     try:
         application.bot_data["tarot_deck"] = load_tarot_deck()
         logger.info(
@@ -105,12 +130,18 @@ async def main(
         logger.exception("Bot start: failed to load tarot deck")
         application.bot_data["tarot_deck"] = []
 
+    new_text = filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND
     for handler in _build_handlers():
         application.add_handler(handler)
 
-    application.add_handler(MessageHandler(filters.Dice.ALL, delete_dice))
     application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, parse_message)
+        MessageHandler(new_text, track_spy_activity),
+        group=-1,
+    )
+
+    application.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.Dice.ALL, delete_dice))
+    application.add_handler(
+        MessageHandler(new_text, parse_message)
     )
     media_spam_filter = (
         filters.Document.GIF
@@ -118,59 +149,114 @@ async def main(
         | filters.ANIMATION
         | filters.Sticker.ALL
     )
-    application.add_handler(MessageHandler(media_spam_filter, spam_gif_detector))
+    application.add_handler(MessageHandler(filters.UpdateType.MESSAGE & media_spam_filter, spam_gif_detector))
 
-    application.add_handler(
-        CallbackQueryHandler(duel_callback, pattern=DUEL_CALLBACK_PATTERN)
+    for handler in _build_callback_handlers():
+        application.add_handler(handler)
+
+    if application.job_queue is None:
+        raise RuntimeError("Spy Game requires python-telegram-bot JobQueue")
+    application.job_queue.run_repeating(
+        spy_game_tick,
+        interval=spy_settings.tick_seconds,
+        first=1,
+        name="spy-game-tick",
+        job_kwargs={"max_instances": 1, "coalesce": True},
     )
-    application.add_handler(
-        CallbackQueryHandler(game_callback, pattern=GAME_CALLBACK_PATTERN)
-    )
-    application.add_handler(
-        CallbackQueryHandler(roulette_callback, pattern=ROULETTE_CALLBACK_PATTERN)
-    )
-    application.add_handler(
-        CallbackQueryHandler(
-            magic_prediction_callback, pattern=f"^{MAGIC_PREDICTION_CALLBACK}$"
+    if spy_settings.enabled:
+        from handlers.spy.chase import chase_tick
+
+        application.job_queue.run_repeating(
+            chase_tick,
+            interval=1,
+            first=1,
+            name="spy-chase-tick",
+            job_kwargs={"max_instances": 1, "coalesce": True},
         )
+    # Drain saved results even when starting with new games disabled.
+    application.job_queue.run_repeating(
+        retry_card_edits,
+        interval=3,
+        first=1,
+        name="spy-card-edits",
+        job_kwargs={"max_instances": 1, "coalesce": True},
     )
-    application.add_handler(CallbackQueryHandler(button_godnoscope))
+    application.job_queue.run_repeating(
+        _deliver_mission_results,
+        interval=3,
+        first=1,
+        name="spy-mission-results",
+        job_kwargs={"max_instances": 1, "coalesce": True},
+    )
 
-    logger.info("Bot is running... Press Ctrl+C to stop")
 
-    try:
+async def _stop_running(component) -> None:
+    if component.running:
+        await component.stop()
+
+
+async def main(mode: str = "dev", spam_mode: str = "medium", token: str = None) -> None:
+    """Start resources in dependency order and unwind every started component."""
+    if mode not in {"dev", "prod"}:
+        raise ValueError("Invalid mode")
+    validate_spam_mode(spam_mode)
+    if not token or not token.strip():
+        raise ValueError("Telegram token is required")
+    load_config()
+    check_media_resources(trigger_media_paths())
+    spy_settings = SpySettings.from_env(mode)
+    web_settings = SpyWebAppSettings.from_env()
+
+    application = (
+        Application.builder()
+        .token(token)
+        .read_timeout(30)
+        .connect_timeout(10)
+        .build()
+    )
+    application.bot_data.update(vars_dict, mode=mode, spam_mode=spam_mode)
+    if mode == "dev":
+        application.bot_data["self_id"] = vars_dict["self_id_dev"]
+
+    async with AsyncExitStack() as cleanup:
+        spy_service = SpyGameService(spy_settings)
+        cleanup.push_async_callback(spy_service.close)
+        cleanup.push_async_callback(close_client)
+        cleanup.push_async_callback(close_horoscope_http_client)
+        cleanup.push_async_callback(application.shutdown)
+        await spy_service.initialize()
+        application.bot_data["spy_game"] = spy_service
+        application.bot_data["spy_narrator"] = build_narrator(
+            spy_settings, spy_service.database
+        )
+        _register_handlers(application, spy_settings)
         await application.initialize()
+        cleanup.push_async_callback(_stop_running, application)
         await application.start()
+        if web_settings.enabled:
+            webapp = SpyWebAppServer(spy_service, token, web_settings, bot=application.bot)
+            application.bot_data["spy_webapp"] = webapp
+            cleanup.push_async_callback(webapp.close)
+            await webapp.start()
 
-        await application.updater.start_polling(allowed_updates=Update.ALL_TYPES)
-
+        cleanup.push_async_callback(_stop_running, application.updater)
         try:
+            await application.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+            logger.info(
+                "Bot started mode=%s spy=%s webapp=%s",
+                mode, spy_settings.enabled, web_settings.enabled,
+            )
             await asyncio.Event().wait()
         except KeyboardInterrupt:
-            pass
-
-    except KeyboardInterrupt:
-        logger.info("Shutting down bot...")
-    finally:
-        try:
-            await application.stop()
-        except Exception:
-            logger.exception("Error while stopping bot")
-        try:
-            await close_horoscope_http_client()
-            await application.shutdown()
-            logger.info("Bot shutdown complete")
-        except Exception:
-            logger.exception("Error during shutdown")
+            logger.info("Shutting down bot")
 
 
-def run_bot(
-    mode: str = "dev", spam_mode: str = "medium", token: str = None
-) -> None:
-    """Wrapper that runs the async main function inside asyncio.run."""
+def run_bot(mode: str = "dev", spam_mode: str = "medium", token: str = None) -> None:
+    """Return a nonzero exit code without logging exception data or secrets."""
     try:
         asyncio.run(main(mode, spam_mode, token))
     except KeyboardInterrupt:
         logger.info("Bot stopped by KeyboardInterrupt")
-    except Exception:
-        logger.exception("Unexpected error in run_bot")
+    except Exception as error:
+        logger.error("Bot failed to start or run (%s)", type(error).__name__)
+        raise SystemExit(1) from None

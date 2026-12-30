@@ -27,15 +27,6 @@ async def process_special_commands(
             parse_mode="markdown",
         )
 
-    if re.search(r"\bамир\b", msg):
-        td = datetime.datetime(2026, 10, 14, tzinfo=tz) - datetime.datetime.now(tz)
-        await context.bot.send_message(
-            chat_id=update.effective_chat.id,
-            reply_to_message_id=update.message.message_id,
-            text=f"Амиру до свободы осталось {utils.td_convert(td)}",
-            parse_mode="markdown",
-        )
-
     if re.search(r"\bрулетка\b", msg):
         await start_roulette(update, context)
 
@@ -48,7 +39,8 @@ async def process_special_commands(
         )
 
     if "кубик" in msg:
-        text = utils.roll_custom_dice(msg)
+        # clean_string strips minus signs and decimal points.
+        text = utils.roll_custom_dice(update.message.text or msg)
         if text is None:
             return
         if text == "default":
@@ -71,7 +63,10 @@ async def process_diarrhea_spell(
     """Process the diarrhea spell command."""
     if not (msg.startswith("понос ") and " на " in msg):
         return
+    context.application.create_task(_cast_spell(update, context, msg), update=update)
 
+
+async def _cast_spell(update, context, msg):
     user = msg.split("понос ")[-1].split(" на")[0]
     reg_value = re.sub("[^0-9]", "", msg)
     reg_value = int(reg_value) if reg_value else -999

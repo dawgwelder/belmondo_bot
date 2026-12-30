@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -25,6 +25,7 @@ from games.scenarios import SCENARIOS, GameScenario
 from guards import ensure_master_in_chat_for_ai, pause
 from handlers.roulette import start_roulette
 from state import ensure_chat_state, remember_chat_user
+from time_utils import MOSCOW
 
 GAME_CALLBACK_PATTERN = r"^game:"
 GAME_MENU_CALLBACK_ACTION = "select"
@@ -189,20 +190,6 @@ def _round_status_text(game: GameState, session: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _round_one_text(
-    game: GameState, session: dict[str, Any], opening: dict[str, Any]
-) -> str:
-    body = _scenario(game).format_opening_message(_snapshot(game, session), opening)
-    return _telegram_text(f"{body}\n\n{_round_status_text(game, session)}")
-
-
-def _round_two_text(
-    game: GameState, session: dict[str, Any], payload: dict[str, Any]
-) -> str:
-    body = _scenario(game).format_round_two_message(_snapshot(game, session), payload)
-    return _telegram_text(f"{body}\n\n{_round_status_text(game, session)}")
-
-
 def _verdict_text(
     game: GameState, session: dict[str, Any], verdict: dict[str, Any]
 ) -> str:
@@ -222,19 +209,6 @@ def _is_current(
         and current.game_id == game.game_id
         and (expected_phase is None or current.phase is expected_phase)
     )
-
-
-def _find_by_id(
-    context: ContextTypes.DEFAULT_TYPE, game_id: str
-) -> tuple[GameState, dict[str, Any]] | None:
-    chat_games = ensure_chat_state(context)["llm_games"]
-    sessions = _sessions(context)
-    for game in chat_games.values():
-        if game.game_id == game_id:
-            session = sessions.get(game.game_id)
-            if session is not None:
-                return game, session
-    return None
 
 
 def _reserve_operation(session: dict[str, Any], operation: str) -> str:
@@ -283,7 +257,7 @@ def _schedule_timeout(
         f"game-timeout:{game.chat_id}:{game.game_id}:{game.phase.value}:"
         f"{secrets.token_hex(3)}"
     )
-    deadline = datetime.now(timezone.utc) + timedelta(seconds=seconds)
+    deadline = datetime.now(MOSCOW) + timedelta(seconds=seconds)
     job_queue = getattr(context, "job_queue", None)
     if job_queue is None:
         logger.error("games: JobQueue unavailable game=%s", game.game_id)
@@ -464,185 +438,84 @@ def _schedule_user_continuation(
     return True
 
 
-async def _prepare_operation(
+async def _start_round(
     context: ContextTypes.DEFAULT_TYPE,
     game: GameState,
     session: dict[str, Any],
-    expected_phase: GamePhase,
-    operation: str,
-    token: str | None,
-) -> str | None:
-    async with _lock(context):
-        if token is not None:
-            return (
-                token
-                if _operation_matches(context, game, session, token, expected_phase)
-                else None
-            )
-        if not _is_current(context, game, expected_phase):
-            return None
-        return _reserve_operation(session, operation)
-
-
-async def _start_round_one(
-    context: ContextTypes.DEFAULT_TYPE,
-    game: GameState,
-    session: dict[str, Any],
-    token: str | None = None,
+    token: str,
+    phase: GamePhase,
 ) -> None:
-    token = await _prepare_operation(
-        context, game, session, GamePhase.ROUND_ONE, "opening_generation", token
-    )
-    if token is None:
-        return
-    scenario = _scenario(game)
-    try:
-        opening = await _with_model_timeout(
-            scenario.generate_opening(_snapshot(game, session))
-        )
-        if opening is None:
-            raise RuntimeError("model returned invalid opening")
-    except Exception:
-        logger.exception("games: opening generation failed game=%s", game.game_id)
-        await _finish_without_winner(
-            context,
-            game,
-            "Гейм-мастер не смог подготовить корректный первый раунд.",
-            session=session,
-            token=token,
-            expected_phase=GamePhase.ROUND_ONE,
-        )
-        return
-
     async with _lock(context):
-        if not _operation_matches(context, game, session, token, GamePhase.ROUND_ONE):
+        if not _operation_matches(context, game, session, token, phase):
             return
-        session["content"]["opening"] = opening
+        scenario = _scenario(game)
+        snapshot = _snapshot(game, session)
+
+    if phase is GamePhase.ROUND_ONE:
+        content_key = "opening"
+        generate = scenario.generate_opening
+        format_prompt = scenario.format_opening_message
+        model_error = "Гейм-мастер не смог подготовить корректный первый раунд."
+        send_error = "Не удалось опубликовать первый раунд."
+        timer_error = "Не удалось установить таймер первого раунда."
+    else:
+        content_key = "round_two"
+        generate = scenario.generate_round_two
+        format_prompt = scenario.format_round_two_message
+        model_error = "Гейм-мастер не смог сформулировать второй раунд."
+        send_error = "Не удалось опубликовать второй раунд."
+        timer_error = "Не удалось установить таймер второго раунда."
+
+    async def abort(reason: str) -> None:
+        await _finish_without_winner(
+            context, game, reason, session=session, token=token, expected_phase=phase
+        )
 
     try:
-        prompt = await context.bot.send_message(
-            chat_id=game.chat_id, text=_round_one_text(game, session, opening)
-        )
-    except Exception:
-        logger.exception("games: round-one prompt failed game=%s", game.game_id)
-        await _finish_without_winner(
-            context,
-            game,
-            "Не удалось опубликовать первый раунд.",
-            session=session,
-            token=token,
-            expected_phase=GamePhase.ROUND_ONE,
-        )
-        return
-
-    stale_message = False
-    schedule_failed = False
-    async with _lock(context):
-        if not _operation_matches(context, game, session, token, GamePhase.ROUND_ONE):
-            stale_message = True
-        else:
-            game.set_prompt_message(prompt.message_id)
-            schedule_failed = not _schedule_timeout(context, game, ROUND_TIMEOUT_SECONDS)
-            if not schedule_failed:
-                _clear_operation(session, token)
-    if stale_message:
-        await _delete_stale_message(context, game, prompt)
-    elif schedule_failed:
-        await _finish_without_winner(
-            context,
-            game,
-            "Не удалось установить таймер первого раунда.",
-            session=session,
-            token=token,
-            expected_phase=GamePhase.ROUND_ONE,
-        )
-
-
-async def _start_round_two(
-    context: ContextTypes.DEFAULT_TYPE,
-    game: GameState,
-    session: dict[str, Any],
-    token: str | None = None,
-) -> None:
-    token = await _prepare_operation(
-        context, game, session, GamePhase.ROUND_TWO, "round_two_generation", token
-    )
-    if token is None:
-        return
-    scenario = _scenario(game)
-    try:
-        payload = await _with_model_timeout(
-            scenario.generate_round_two(_snapshot(game, session))
-        )
+        payload = await _with_model_timeout(generate(snapshot))
         if payload is None:
-            raise RuntimeError("model returned invalid round two")
+            raise RuntimeError("model returned invalid round")
     except Exception:
-        logger.exception("games: round-two generation failed game=%s", game.game_id)
-        await _finish_without_winner(
-            context,
-            game,
-            "Гейм-мастер не смог сформулировать второй раунд.",
-            session=session,
-            token=token,
-            expected_phase=GamePhase.ROUND_TWO,
-        )
+        logger.exception("games: %s generation failed game=%s", content_key, game.game_id)
+        await abort(model_error)
         return
 
     async with _lock(context):
-        if not _operation_matches(context, game, session, token, GamePhase.ROUND_TWO):
+        if not _operation_matches(context, game, session, token, phase):
             return
-        session["content"]["round_two"] = payload
+        session["content"][content_key] = payload
 
     try:
-        prompt = await context.bot.send_message(
-            chat_id=game.chat_id, text=_round_two_text(game, session, payload)
-        )
+        body = format_prompt(_snapshot(game, session), payload)
+        text = _telegram_text(f"{body}\n\n{_round_status_text(game, session)}")
+        prompt = await context.bot.send_message(chat_id=game.chat_id, text=text)
     except Exception:
-        logger.exception("games: round-two prompt failed game=%s", game.game_id)
-        await _finish_without_winner(
-            context,
-            game,
-            "Не удалось опубликовать второй раунд.",
-            session=session,
-            token=token,
-            expected_phase=GamePhase.ROUND_TWO,
-        )
+        logger.exception("games: %s prompt failed game=%s", content_key, game.game_id)
+        await abort(send_error)
         return
 
-    stale_message = False
-    schedule_failed = False
     async with _lock(context):
-        if not _operation_matches(context, game, session, token, GamePhase.ROUND_TWO):
-            stale_message = True
-        else:
+        current = _operation_matches(context, game, session, token, phase)
+        if current:
             game.set_prompt_message(prompt.message_id)
-            schedule_failed = not _schedule_timeout(context, game, ROUND_TIMEOUT_SECONDS)
-            if not schedule_failed:
+            if _schedule_timeout(context, game, ROUND_TIMEOUT_SECONDS):
                 _clear_operation(session, token)
-    if stale_message:
+                return
+    if current:
+        await abort(timer_error)
+    else:
         await _delete_stale_message(context, game, prompt)
-    elif schedule_failed:
-        await _finish_without_winner(
-            context,
-            game,
-            "Не удалось установить таймер второго раунда.",
-            session=session,
-            token=token,
-            expected_phase=GamePhase.ROUND_TWO,
-        )
 
 
 async def _publish_verdict(
     context: ContextTypes.DEFAULT_TYPE,
     game: GameState,
     session: dict[str, Any],
-    token: str | None = None,
+    token: str,
 ) -> None:
-    token = await _prepare_operation(
-        context, game, session, GamePhase.JUDGING, "verdict_generation", token
-    )
-    if token is None:
-        return
+    async with _lock(context):
+        if not _operation_matches(context, game, session, token, GamePhase.JUDGING):
+            return
     scenario = _scenario(game)
     try:
         verdict = await _with_model_timeout(
@@ -689,8 +562,9 @@ async def _publish_verdict(
         if not _operation_matches(context, game, session, token, GamePhase.JUDGING):
             stale_message = True
         else:
-            game.finish()
+            # finish() drops the job name, so retire the queued timeout first.
             _remove_game(context, game)
+            game.finish()
     if stale_message:
         await _delete_stale_message(context, game, final_message)
 
@@ -807,6 +681,9 @@ async def game_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if query is None or update.effective_user is None:
         return
     parts = (query.data or "").split(":")
+    if context.bot_data.get("paused") and not (len(parts) == 4 and parts[3] == "cancel"):
+        await query.answer("Бот на паузе.")
+        return
     if len(parts) == 3 and parts[0] == "game" and parts[1] == GAME_MENU_CALLBACK_ACTION:
         await _handle_menu_selection(update, context, parts[2])
         return
@@ -919,7 +796,7 @@ async def game_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             token,
             GamePhase.ROUND_ONE,
             "opening_generation",
-            _start_round_one(context, game, session, token),
+            _start_round(context, game, session, token, GamePhase.ROUND_ONE),
         )
         if not scheduled:
             await _finish_without_winner(
@@ -1036,7 +913,7 @@ async def process_game_reply(
             token,
             GamePhase.ROUND_TWO,
             "round_two_generation",
-            _start_round_two(context, game, session, token),
+            _start_round(context, game, session, token, GamePhase.ROUND_TWO),
         )
     elif transition == "verdict":
         scheduled = _schedule_user_continuation(
@@ -1100,7 +977,7 @@ async def llm_game_timeout(context: ContextTypes.DEFAULT_TYPE) -> None:
     if abort_reason:
         await _send_abort_message(context, game, abort_reason)
     elif transition == "round_two":
-        await _start_round_two(context, game, session, token)
+        await _start_round(context, game, session, token, GamePhase.ROUND_TWO)
     elif transition == "verdict":
         await _publish_verdict(context, game, session, token)
 
@@ -1127,22 +1004,6 @@ async def game_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 _remove_game(context, game)
                 response = f"{title} отменена. Гейм-мастер закрывает дело."
     await update.message.reply_text(response)
-
-
-async def _advance_after_round(
-    context: ContextTypes.DEFAULT_TYPE, game_id: str
-) -> None:
-    """Compatibility shim for older tests; new flow advances from submit/timeout."""
-    found = _find_by_id(context, game_id)
-    if found is None:
-        return
-    game, session = found
-    if game.phase is GamePhase.ROUND_TWO and "round_two" not in session["content"]:
-        token = _reserve_operation(session, "round_two_generation")
-        await _start_round_two(context, game, session, token)
-    elif game.phase is GamePhase.JUDGING:
-        token = _reserve_operation(session, "verdict_generation")
-        await _publish_verdict(context, game, session, token)
 
 
 game_round_timeout = llm_game_timeout

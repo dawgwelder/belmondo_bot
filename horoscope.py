@@ -1,14 +1,14 @@
 import asyncio
 from dataclasses import dataclass
-from datetime import date, datetime
 from string import Template
 
 import aiohttp
 from babel.dates import format_date
 from bs4 import BeautifulSoup
+from time_utils import moscow_now
 
 mail = Template("https://horo.mail.ru/prediction/$horo/today/")
-rambler = Template("https://horoscopes.rambler.ru/$horo/")
+
 
 _HTTP_TIMEOUT = aiohttp.ClientTimeout(connect=5, sock_read=20, total=25)
 _HTTP_CONCURRENCY = 4
@@ -137,7 +137,8 @@ async def _fetch_page(url: str) -> HoroscopePage:
         response.raise_for_status()
         html = await response.text()
 
-    paragraphs = [p.text for p in BeautifulSoup(html, features="lxml").find_all("p")]
+    paragraphs = [p.get_text().strip() for p in BeautifulSoup(html, "html.parser").find_all("p")]
+    paragraphs = [text for text in paragraphs if text]
     if not paragraphs:
         return HoroscopePage("", "")
     return HoroscopePage("\n".join(paragraphs), paragraphs[0])
@@ -151,7 +152,7 @@ async def _get_mail_pages(signs) -> dict[str, HoroscopePage]:
     """Return cached Mail.ru pages, fetching missing signs concurrently."""
     global _mail_cache_date, _mail_cache
 
-    today = date.today()
+    today = moscow_now().date()
     requested_signs = tuple(dict.fromkeys(signs))
 
     async with _mail_cache_lock:
@@ -165,7 +166,8 @@ async def _get_mail_pages(signs) -> dict[str, HoroscopePage]:
         async def fetch_limited(sign):
             async with semaphore:
                 try:
-                    return sign, await _fetch_mail_page(sign)
+                    page = await _fetch_mail_page(sign)
+                    return sign, page if page.full_text.strip() else None
                 except (aiohttp.ClientError, asyncio.TimeoutError):
                     return sign, None
 
@@ -187,6 +189,8 @@ async def _get_mail_pages(signs) -> dict[str, HoroscopePage]:
 async def build_reference_horoscopes_xml() -> str:
     """Эталонные тексты по знакам: пары sign / horoscope в CDATA."""
     pages = await _get_mail_pages(horo_list)
+    if not pages:
+        raise ValueError("No reference horoscopes available")
     parts = []
     for horo in horo_list:
         page = pages.get(horo)
@@ -196,23 +200,18 @@ async def build_reference_horoscopes_xml() -> str:
     return "\n".join(parts)
 
 
-async def build_ai_horoscope_user_message(history=None):
+async def build_ai_horoscope_user_message(history=None, *, day=None):
     """
     Минимальный user-промпт: дата, эталонные гороскопы в XML, при необходимости ключевые слова прошлого ответа.
     Полные правила заданы в professional_prompt_ai_horoscope (system).
     """
-    dt = datetime.now().date().strftime("%d.%m.%Y")
+    dt = (day or moscow_now().date()).strftime("%d.%m.%Y")
     chunks = [f"<date>{dt}</date>", await build_reference_horoscopes_xml()]
     if history and len(history) >= 1:
         kw = _extract_keywords(history[-1])
         kw_safe = _cdata_escape(kw)
         chunks.append(f"<previous_keywords><![CDATA[{kw_safe}]]></previous_keywords>")
     return "\n".join(chunks)
-
-
-async def get_ai_horoscope_prompt(history=None):
-    """Совместимость: то же, что build_ai_horoscope_user_message."""
-    return await build_ai_horoscope_user_message(history)
 
 
 def _extract_keywords(text, max_keywords=5):
@@ -237,30 +236,6 @@ def _extract_keywords(text, max_keywords=5):
     return ', '.join(unique_keywords) if unique_keywords else "общие темы"
 
 
-async def get_horoscope_mail(horo):
-    pages = await _get_mail_pages([horo])
-    page = pages.get(horo)
-    return page.full_text if page else f"(не удалось загрузить эталон для {horo})"
-
-
-async def get_horoscope_rambler(horo):
-    try:
-        page = await _fetch_page(rambler.substitute(horo=horo))
-        return page.full_text
-    except (aiohttp.ClientError, asyncio.TimeoutError):
-        return f"(не удалось загрузить эталон для {horo})"
-
-
-async def get_horoscopes():
-    pages = await _get_mail_pages(horo_list)
-    chunks = []
-    for horo in horo_list:
-        page = pages.get(horo)
-        text = page.full_text if page else f"(не удалось загрузить эталон для {horo})"
-        chunks.append(f"{horo}\n{text}")
-    return "\n".join(chunks)
-
-
 async def get_horoscope(horo):
     pages = await _get_mail_pages([horo])
     page = pages.get(horo)
@@ -269,24 +244,15 @@ async def get_horoscope(horo):
     return page.first_paragraph or "Текст гороскопа временно недоступен."
 
 
-async def generate_horo_message(horo):
-    ru_horo = dict(zip(horo_list, horo_ru_list))[horo]
-    emoji = dict(zip(horo_list, horo_emojis))[horo]
-    dt = datetime.now().date()
-    dt = format_date(dt, locale="ru", format="full").capitalize()
-
-    horo_text = await get_horoscope(horo)
-    message = f"{dt}\n\n{emoji}{ru_horo}:\n{horo_text}"
-    return message
-
-
 async def generate_post():
-    dt = datetime.now().date()
+    dt = moscow_now().date()
     dt = format_date(dt, locale="ru", format="full").capitalize()
     first_post = f"{dt}\n\n"
     second_post = ""
 
     pages = await _get_mail_pages(horo_list)
+    if not pages:
+        raise ValueError("No horoscopes available")
     for idx, (horo, ru_horo, emoji) in enumerate(
         zip(horo_list, horo_ru_list, horo_emojis)
     ):

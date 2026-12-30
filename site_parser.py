@@ -1,15 +1,4 @@
-import requests
-from bs4 import BeautifulSoup
 import json
-from collections import OrderedDict
-
-anecdote_site = "https://baneks.ru/random"
-
-
-def get_anecdote():
-    soup = BeautifulSoup(requests.get(anecdote_site).text, features="lxml")
-    text = soup.find(attrs={"name": "description"})["content"]
-    return text
 
 
 def get_holidays(dt):
@@ -24,7 +13,7 @@ def get_holidays(dt):
     )
 
     if isinstance(holiday, list):
-        holidays = list(OrderedDict.fromkeys(holiday))
+        holidays = list(dict.fromkeys(holiday))
         holiday = "\n".join(holidays)
 
     return f"""

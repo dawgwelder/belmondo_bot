@@ -1,20 +1,32 @@
 """Handlers for the /horoscope, /horoscope_mail commands and the inline-keyboard callback."""
 
+import re
+
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from config import config, logger
-from godnoscop.godnoscop_tracker import GodnoscopTracker
+from godnoscop.godnoscop_tracker import GodnoscopTracker, horo_list
 from guards import pause
+from handlers.ai import _background_ai
 from horoscope import generate_post
 
-tracker = GodnoscopTracker(config)
+GODNOSCOPE_CALLBACK_PATTERN = r"^(?:" + "|".join(map(re.escape, horo_list)) + r")\Z"
 
 
 @pause
+@_background_ai
 async def get_horoscope(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Send pre-generated horoscope posts to the chat."""
-    first_post, second_post = await generate_post()
+    try:
+        first_post, second_post = await generate_post()
+    except Exception:
+        logger.warning("horoscope_mail: failed to load forecasts")
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Не удалось загрузить гороскопы. Попробуйте позже.",
+        )
+        return
     logger.info("sending horoscopes")
     await context.bot.send_message(
         chat_id=update.effective_chat.id, text=first_post
@@ -60,12 +72,26 @@ async def button_godnoscope(
 ) -> None:
     """Handle horoscope sign selection from the inline keyboard."""
     query = update.callback_query
+    if (
+        query is None
+        or not isinstance(query.data, str)
+        or query.data not in horo_list
+    ):
+        return
+    await _send_godnoscope(update, context)
+
+
+@_background_ai
+async def _send_godnoscope(update, context) -> None:
+    query = update.callback_query
     await query.answer()
 
     try:
-        message = await tracker.get_horoscope(query.data)
+        if "godnoscop" not in context.bot_data:
+            context.bot_data["godnoscop"] = GodnoscopTracker(config)
+        message = await context.bot_data["godnoscop"].get_horoscope(query.data)
     except Exception:
-        logger.exception(
+        logger.warning(
             "button_godnoscope: failed to fetch horoscope for sign=%s", query.data
         )
         await context.bot.send_message(

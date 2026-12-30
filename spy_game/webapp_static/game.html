@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="dark">
+    <title>Операция · Spy Clicker</title>
+    <link rel="stylesheet" href="game.css?v=6">
+    <script src="death.js?v=7" defer></script>
+    <script src="game.js?v=6" defer></script>
+  </head>
+  <body>
+    <main class="console">
+      <header class="console-header">
+        <div>
+          <p id="eyebrow" class="eyebrow">СЕКРЕТНАЯ ОПЕРАЦИЯ</p>
+          <h1 id="operation-title">Перехват сигнала / Вскрытие тайника</h1>
+        </div>
+        <div id="timer" class="timer">--</div>
+      </header>
+
+      <section id="loading" class="screen active" aria-live="polite">
+        <div class="loader"></div>
+        <p>Установка защищённого соединения…</p>
+      </section>
+
+      <section id="intercept-mission" class="screen hidden">
+        <p id="prompt" class="prompt"></p>
+        <div class="progress-row">
+          <span id="round">Сигнал 1/5</span>
+          <span id="score-hint">Порог допуска: 3000</span>
+        </div>
+
+        <div class="scope" aria-hidden="true">
+          <div class="grid"></div>
+          <div id="wave" class="wave"></div>
+          <div class="crosshair"></div>
+        </div>
+
+        <div class="meter" aria-label="Сила сигнала">
+          <div id="meter-fill" class="meter-fill"></div>
+        </div>
+        <p id="strength" class="strength">ШУМ</p>
+
+        <label class="dial-label" for="frequency">Настройка частоты</label>
+        <input id="frequency" type="range" min="0" max="100" value="50">
+        <div class="dial-scale"><span>НЧ</span><span>ВЧ</span></div>
+
+        <button id="lock" class="action-button" type="button">
+          Зафиксировать канал
+        </button>
+        <p id="feedback" class="feedback" aria-live="polite"></p>
+      </section>
+
+      <section id="dead-drop-mission" class="screen hidden">
+        <p class="prompt">
+          Подберите код. После проверки Центр покажет цифры на своих местах и
+          верные цифры на других местах.
+        </p>
+        <div class="progress-row">
+          <span id="attempts">Проверено кодов: 0</span>
+          <span>● место &nbsp; ◐ другая позиция</span>
+        </div>
+
+        <div id="code-lock" class="code-lock" aria-label="Кодовый замок"></div>
+        <button id="try-code" class="action-button" type="button">
+          Проверить код
+        </button>
+        <p id="code-feedback" class="feedback" aria-live="polite"></p>
+        <ol id="attempt-history" class="attempt-history"></ol>
+      </section>
+
+      <section id="mole-mission" class="screen hidden">
+        <p id="mole-briefing" class="prompt"></p>
+        <section class="case-panel">
+          <p class="eyebrow">УЛИКИ</p>
+          <ol id="mole-clues" class="clue-list"></ol>
+        </section>
+        <p class="eyebrow dossier-heading">ДОСЬЕ ПОДОЗРЕВАЕМЫХ</p>
+        <div id="mole-suspects" class="suspect-grid"></div>
+        <button id="accuse" class="action-button" type="button" disabled>
+          Выдвинуть финальную версию
+        </button>
+        <p class="feedback">Версию нельзя изменить после подтверждения.</p>
+      </section>
+
+      <section id="mole-confirm" class="screen hidden" aria-live="polite">
+        <div class="result-icon danger">!</div>
+        <p class="eyebrow">НЕОБРАТИМОЕ РЕШЕНИЕ</p>
+        <h2>Обвинить <span id="accused-name"></span>?</h2>
+        <p id="accused-copy"></p>
+        <div class="confirm-actions">
+          <button id="cancel-accuse" class="secondary-button" type="button">Вернуться</button>
+          <button id="confirm-accuse" class="action-button danger-button" type="button">Обвинить</button>
+        </div>
+      </section>
+
+      <section id="death-mission" class="screen hidden" aria-live="polite"></section>
+
+      <section id="result" class="screen hidden" aria-live="polite">
+        <div id="result-icon" class="result-icon">✓</div>
+        <p class="eyebrow">РЕЗУЛЬТАТ ОПЕРАЦИИ</p>
+        <h2 id="result-title"></h2>
+        <p id="result-copy"></p>
+        <div id="death-result-check"></div>
+        <strong id="result-score" class="result-score"></strong>
+        <p id="reward" class="reward"></p>
+      </section>
+
+      <section id="error" class="screen hidden" aria-live="assertive">
+        <div class="result-icon danger">!</div>
+        <h2>Операция недоступна</h2>
+        <p id="error-copy"></p>
+      </section>
+    </main>
+  </body>
+</html>
