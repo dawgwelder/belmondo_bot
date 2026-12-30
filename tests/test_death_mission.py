@@ -415,6 +415,50 @@ async def test_outbox_retries_failed_delivery_without_repeating_economy(service,
 
 
 @pytest.mark.asyncio
+async def test_outbox_rejected_delivery_is_terminal(service, monkeypatch):
+    from telegram.error import BadRequest
+    await begin(service, monkeypatch, mode="all_in")
+    bot = SimpleNamespace(edit_message_text=AsyncMock(side_effect=BadRequest("Chat not found")))
+    await publish_pending(service, bot)
+    read = lambda c: c.execute("SELECT * FROM death_mission_outbox").fetchone()
+    row = await service.database.read(read)
+    assert row["unavailable_at"] and not row["delivered_at"]
+    await service.database.transaction(
+        lambda connection: connection.execute("UPDATE death_mission_outbox SET next_attempt_at=NULL"),
+        immediate=True,
+    )
+    await publish_pending(service, bot)
+    assert bot.edit_message_text.await_count == 1
+    assert await counts(service) == {"reserve": 1, "settle": 1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("attempts", "unavailable"), [(0, False), (28, False), (29, True)])
+async def test_outbox_gives_up_on_unknown_failures_after_attempt_limit(
+    service, monkeypatch, attempts, unavailable
+):
+    await begin(service, monkeypatch, mode="all_in")
+    await service.database.transaction(
+        lambda connection: connection.execute("UPDATE death_mission_outbox SET attempts=?", (attempts,)),
+        immediate=True,
+    )
+    bot = SimpleNamespace(edit_message_text=AsyncMock(side_effect=RuntimeError("offline")))
+    await publish_pending(service, bot)
+    read = lambda c: c.execute("SELECT * FROM death_mission_outbox").fetchone()
+    row = await service.database.read(read)
+    assert row["attempts"] == attempts + 1
+    assert bool(row["unavailable_at"]) is unavailable
+    assert not row["delivered_at"]
+    await service.database.transaction(
+        lambda connection: connection.execute("UPDATE death_mission_outbox SET next_attempt_at=NULL"),
+        immediate=True,
+    )
+    await publish_pending(service, bot)
+    assert bot.edit_message_text.await_count == (1 if unavailable else 2)
+    assert await counts(service) == {"reserve": 1, "settle": 1}
+
+
+@pytest.mark.asyncio
 async def test_http_modes_validation_secret_filter_and_wrong_game(service):
     state = await launch(service)
     server = SpyWebAppServer(
