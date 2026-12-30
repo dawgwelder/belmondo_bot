@@ -1,6 +1,7 @@
 """Application bootstrap: build the Telegram Application and register handlers."""
 
 import asyncio
+import signal
 from contextlib import AsyncExitStack
 from functools import partial
 
@@ -219,6 +220,15 @@ async def main(mode: str = "dev", spam_mode: str = "medium", token: str = None) 
         application.bot_data["self_id"] = vars_dict["self_id_dev"]
 
     async with AsyncExitStack() as cleanup:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(signum, stop.set)
+            except (NotImplementedError, RuntimeError):
+                # Windows and non-main threads keep the default behaviour.
+                continue
+            cleanup.callback(loop.remove_signal_handler, signum)
         spy_service = SpyGameService(spy_settings)
         cleanup.push_async_callback(spy_service.close)
         cleanup.push_async_callback(close_client)
@@ -246,9 +256,11 @@ async def main(mode: str = "dev", spam_mode: str = "medium", token: str = None) 
                 "Bot started mode=%s spy=%s webapp=%s",
                 mode, spy_settings.enabled, web_settings.enabled,
             )
-            await asyncio.Event().wait()
+            await stop.wait()
         except KeyboardInterrupt:
-            logger.info("Shutting down bot")
+            # Signals set `stop`; an interrupt raised inside the task still unwinds cleanly.
+            pass
+        logger.info("Shutting down bot")
 
 
 def run_bot(mode: str = "dev", spam_mode: str = "medium", token: str = None) -> None:
