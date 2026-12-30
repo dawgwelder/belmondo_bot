@@ -39,8 +39,10 @@ async def _is_master_in_chat(
     try:
         member = await context.bot.get_chat_member(chat_id, master_id)
         present = member.status in ("member", "administrator", "creator")
-    except Exception:
-        logger.warning("get_chat_member failed for chat %s", chat_id)
+    except Exception as error:
+        logger.warning(
+            "get_chat_member failed for chat %s error=%s", chat_id, type(error).__name__
+        )
         # A transport failure is not a membership answer; ask again next time.
         return False
     now = time.monotonic()

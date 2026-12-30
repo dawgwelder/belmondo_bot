@@ -20,8 +20,10 @@ async def get_horoscope(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     """Send pre-generated horoscope posts to the chat."""
     try:
         first_post, second_post = await generate_post()
-    except Exception:
-        logger.warning("horoscope_mail: failed to load forecasts")
+    except Exception as error:
+        logger.warning(
+            "horoscope_mail: failed to load forecasts error=%s", type(error).__name__
+        )
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
             text="Не удалось загрузить гороскопы. Попробуйте позже.",
@@ -90,9 +92,11 @@ async def _send_godnoscope(update, context) -> None:
         if "godnoscop" not in context.bot_data:
             context.bot_data["godnoscop"] = GodnoscopTracker(config)
         message = await context.bot_data["godnoscop"].get_horoscope(query.data)
-    except Exception:
+    except Exception as error:
         logger.warning(
-            "button_godnoscope: failed to fetch horoscope for sign=%s", query.data
+            "button_godnoscope: failed to fetch horoscope for sign=%s error=%s",
+            query.data,
+            type(error).__name__,
         )
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
