@@ -210,3 +210,38 @@ async def test_special_dice_does_not_convert_negative_or_decimal_by_removing_pun
     update.message.text = "Кубик 6!"
     await process_special_commands(update, context, "кубик 6")
     context.bot.send_dice.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_oxxxy_link_is_sent_without_markdown(chat, monkeypatch):
+    update, context = chat
+    url = "https://example.com/a_b"
+    monkeypatch.setattr(content.random, "choice", lambda choices: url)
+    await content.send_oxxxy(update, context)
+    kwargs = context.bot.send_message.await_args.kwargs
+    assert kwargs.get("parse_mode") is None
+    assert kwargs["text"] == url
+
+
+@pytest.mark.asyncio
+async def test_goblin_youtube_link_is_sent_without_markdown(chat, monkeypatch):
+    update, context = chat
+    url = "https://youtu.be/a_b_c"
+    picks = iter(["youtube", url])
+    monkeypatch.setattr(content.random, "choice", lambda choices: next(picks))
+    await content.send_goblin(update, context)
+    kwargs = context.bot.send_message.await_args.kwargs
+    assert kwargs["parse_mode"] is None
+    assert kwargs["text"] == f"СМОТРЕТЬ ВСЕМ\n{url}"
+
+
+@pytest.mark.asyncio
+async def test_goblin_pasta_keeps_markdown(chat, monkeypatch):
+    update, context = chat
+    pasta = "Это *жирный* текст"
+    picks = iter(["text", pasta])
+    monkeypatch.setattr(content.random, "choice", lambda choices: next(picks))
+    await content.send_goblin(update, context)
+    kwargs = context.bot.send_message.await_args.kwargs
+    assert kwargs["parse_mode"] == "markdown"
+    assert kwargs["text"] == pasta
