@@ -333,7 +333,7 @@ async def test_launch_note_receipt_precedes_ordinary_automatic_buttons(service):
     async def due():
         return (
             await service.database.transaction(
-                lambda c: service.repository.prepare_tick(
+                lambda c: service.repository.scheduling.prepare_tick(
                     c, {CHAT_ID: 3}, frozenset({CHAT_ID}), NOW
                 ),
                 immediate=True,
@@ -354,7 +354,7 @@ async def test_death_cap_uses_attachment_time_before_director_and_excludes_manua
 
     async def choices(now):
         prepared = await service.database.transaction(
-            lambda c: service.repository.prepare_tick(c, {CHAT_ID: 3}, frozenset({CHAT_ID}), now),
+            lambda c: service.repository.scheduling.prepare_tick(c, {CHAT_ID: 3}, frozenset({CHAT_ID}), now),
             immediate=True,
         )
         return prepared.due[0].allowed_events

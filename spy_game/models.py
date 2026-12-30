@@ -512,12 +512,6 @@ class CooperativeResult:
 class ChaseResult:
     status: ChaseStatus
     event_id: str
-    starter_user_id: int | None = None
-    interceptor_user_id: int | None = None
-    starter_reward: Reward | None = None
-    interceptor_reward: Reward | None = None
-    starter_name: str | None = None
-    interceptor_name: str | None = None
     hold_seconds: int = 0
     leader_user_id: int | None = None
     leader_name: str | None = None

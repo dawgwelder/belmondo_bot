@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from games.base import (
@@ -61,6 +62,26 @@ def _validate_player_id_map(
     if set(result) != valid_ids:
         return None
     return result
+
+
+def _validate_questions(
+    payload: dict[str, Any], game: dict[str, Any], active_ids: set[str] | None
+) -> dict[str, Any] | None:
+    questions = _validate_player_id_map(payload, game, "questions", allowed_ids=active_ids)
+    if questions is None:
+        return None
+    return {"questions": questions}
+
+
+def _validate_twist(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not _strict_fields(payload, {"twist", "round_two_task"}):
+        return None
+    if not all(isinstance(payload.get(key), str) for key in ("twist", "round_two_task")):
+        return None
+    return {
+        "twist": compact(payload["twist"], 700),
+        "round_two_task": compact(payload["round_two_task"], 400),
+    }
 
 
 def _validate_nominations(
@@ -203,13 +224,7 @@ class AlibiScenario(GameScenario):
             '{"questions":{"123":"вопрос"}}.'
         )
 
-        def validate(payload: dict[str, Any]) -> dict[str, Any] | None:
-            questions = _validate_player_id_map(
-                payload, game, "questions", allowed_ids=active_ids
-            )
-            if questions is None:
-                return None
-            return {"questions": questions}
+        validate = partial(_validate_questions, game=game, active_ids=active_ids)
 
         return await request_json(
             prompt,
@@ -354,15 +369,7 @@ class OperationScenario(GameScenario):
             '{"twist":"2 предложения","round_two_task":"один вопрос"}.'
         )
 
-        def validate(payload: dict[str, Any]) -> dict[str, Any] | None:
-            if not _strict_fields(payload, {"twist", "round_two_task"}):
-                return None
-            if not all(isinstance(payload.get(key), str) for key in ("twist", "round_two_task")):
-                return None
-            return {
-                "twist": compact(payload["twist"], 700),
-                "round_two_task": compact(payload["round_two_task"], 400),
-            }
+        validate = _validate_twist
 
         return await request_json(
             prompt,
@@ -607,17 +614,7 @@ class ChaseScenario(GameScenario):
             '{"twist":"2 предложения","round_two_task":"один вопрос"}.'
         )
 
-        def validate(payload: dict[str, Any]) -> dict[str, Any] | None:
-            if not _strict_fields(payload, {"twist", "round_two_task"}):
-                return None
-            if not all(
-                isinstance(payload.get(key), str) for key in ("twist", "round_two_task")
-            ):
-                return None
-            return {
-                "twist": compact(payload["twist"], 700),
-                "round_two_task": compact(payload["round_two_task"], 400),
-            }
+        validate = _validate_twist
 
         return await request_json(
             prompt,
@@ -1114,13 +1111,7 @@ class PressConferenceScenario(GameScenario):
             '{"questions":{"123":"вопрос"}}.'
         )
 
-        def validate(payload: dict[str, Any]) -> dict[str, Any] | None:
-            questions = _validate_player_id_map(
-                payload, game, "questions", allowed_ids=active_ids
-            )
-            if questions is None:
-                return None
-            return {"questions": questions}
+        validate = partial(_validate_questions, game=game, active_ids=active_ids)
 
         return await request_json(
             prompt,

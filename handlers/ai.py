@@ -41,7 +41,7 @@ _AI_TIMEOUT_SECONDS = 120
 
 async def _generate_text(messages: list[dict]) -> str:
     stream = await get_client().chat.completions.create(
-        model="deepseek-v4-flash",
+        model=const.LLM_MODEL,
         reasoning_effort="high",
         extra_body={"thinking": {"type": "enabled"}},
         messages=messages,

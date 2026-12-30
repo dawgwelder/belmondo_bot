@@ -2,15 +2,12 @@ import datetime
 
 POT_DATE = datetime.datetime.strptime("19072013", "%d%m%Y").date()
 
-SHIT_BOT_ID = 1341194997
 GODNOSCOP_ID = 1030651845
 SELF_ID = 5584506696
 SELF_ID_DEV = 2057615456
 PREDSKAZ_ID = 1093817058
 
-TEST_CHAT_ID = -1001513214389
-
-PENGUIN_ID = 396043132
+LLM_MODEL = "deepseek-v4-flash"
 
 CHOICES = tuple([3, 4, 5, 6])
 DELAY_CHOICES = tuple([10, 15, 20])
