@@ -22,7 +22,7 @@ from state import ensure_chat_state, remember_chat_user
 from telegram_utils import parse_stream
 
 DUEL_CALLBACK_PATTERN = r"^duel:"
-DUEL_MODEL = "deepseek-v4-flash"
+DUEL_MODEL = const.LLM_MODEL
 DUEL_MODEL_TIMEOUT_SECONDS = 45
 
 _ACTIONS = {

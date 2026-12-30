@@ -7,6 +7,8 @@ SELF_ID = 5584506696
 SELF_ID_DEV = 2057615456
 PREDSKAZ_ID = 1093817058
 
+LLM_MODEL = "deepseek-v4-flash"
+
 CHOICES = tuple([3, 4, 5, 6])
 DELAY_CHOICES = tuple([10, 15, 20])
 
