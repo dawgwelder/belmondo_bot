@@ -52,7 +52,7 @@ async def test_partial_startup_releases_every_resource(monkeypatch, failure, cap
     application = SimpleNamespace(
         running=False, initialize=AsyncMock(), start=AsyncMock(), stop=AsyncMock(),
         shutdown=AsyncMock(), bot_data={}, bot=Mock(), updater=updater,
-        add_handler=Mock(), job_queue=Mock(),
+        add_handler=Mock(), add_error_handler=Mock(), job_queue=Mock(),
     )
     builder = Mock()
     builder.token.return_value = builder.read_timeout.return_value = builder.connect_timeout.return_value = builder
